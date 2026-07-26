@@ -940,7 +940,7 @@ public static class RunEndpoints
         if (attempt is null) return null;
         if (attempt.Phase is not (StallAttemptRecord.PhaseCancelRequested or StallAttemptRecord.PhaseBlocked)) return null;
 
-        return CancelledState.IsCommittedFor(connection, jobId, attempt.RequestId) ? attempt : null;
+        return CancelledState.IsCommittedFor(connection, jobId, attempt.RequestId, attempt.ExecutionId) ? attempt : null;
     }
 
     // Same Hangfire.PostgreSql 1.20.13 id-shape quirk noted on the GET /{id} handler above

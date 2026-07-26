@@ -186,6 +186,17 @@ public sealed class StallDetector : IBackgroundProcess
     private void ProcessActiveMember(
         IStorageConnection connection, JobStorage storage, string member, string jobId, string executionId, bool isFlagged)
     {
+        // An attempt is unfinished workflow state, not a once-per-execution reason to abandon the
+        // tuple. This also repairs A / A+M prefixes written by pre-OPS-002 binaries before they could
+        // publish the retry-pending discovery anchor.
+        if (LivenessStore.ReadStallAttempt(connection, jobId, executionId) is not null)
+        {
+            ReconcileStallWorkflow(connection, storage, jobId, executionId);
+            if (!IsProcessingUnderExecution(connection, jobId, executionId))
+                _observations.Remove(member);
+            return;
+        }
+
         // Self-heal, scoped by execution identity: covers a worker crash where OnPerformed never ran, a
         // cancelled zombie whose entry lingers, and an execution superseded by storage-native re-fetch
         // (the pointer is written only at contract start, so pointer ≠ tuple means a newer attempt owns
@@ -371,7 +382,8 @@ public sealed class StallDetector : IBackgroundProcess
     /// <summary>
     /// Issues the governed stall-cancel (liveness plan §5 Rule 2) — a stall phase transition, so it
     /// runs under the per-job lock with every input re-read inside. Ordering is the protocol: workflow
-    /// record and request marker <b>prepared</b> first, the retry-pending tuple indexed, and only then
+    /// retry-pending tuple indexed first, then the workflow record and request marker <b>prepared</b>,
+    /// and only then
     /// the expected-state transition whose own state data commits the request identity. A lost
     /// transition retires everything prepared (Rule 2 step 4) — no ack is ever valid for a cancel that
     /// never won.
@@ -404,12 +416,15 @@ public sealed class StallDetector : IBackgroundProcess
             var reason = $"No heartbeat for at least {beat.TimeoutSeconds}s of detector observation; " +
                          $"governed stall-cancel (would be retry {retriesSpent + 1} of {beat.MaxRetries}).";
 
+            // OPS-002: publish the discovery anchor first. The pending reconciler takes this same lock
+            // before treating an anchor without an attempt as orphaned, so it cannot remove P(e) from
+            // under this live writer.
+            LivenessStore.AddRetryPendingMember(connection, jobId, executionId);
             LivenessStore.WriteStallAttempt(connection, jobId, new StallAttemptRecord(
                 StallAttemptRecord.CurrentVersion, executionId, requestId, StallAttemptRecord.PhaseCancelRequested,
                 AttemptNumber: retriesSpent + 1, beat.MaxRetries, beat.RetryDelaySeconds,
                 CancelRequestedAt: now, UpdatedAt: now, Detail: null));
             CancellationRequestStore.Write(connection, jobId, _liveness.ActorName, now, reason, requestId, executionId);
-            LivenessStore.AddRetryPendingMember(connection, jobId, executionId);
 
             var committed = new BackgroundJobClient(storage).ChangeState(
                 jobId,
@@ -421,8 +436,8 @@ public sealed class StallDetector : IBackgroundProcess
                 // Rule 2 step 4: the transition lost (a body failure, recovery, or another actor won the
                 // same instant) — retire the prepared request entirely; the next pass re-reads the world.
                 LivenessStore.ClearStallAttempt(connection, jobId, executionId);
-                LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
                 CancellationRequestStore.ClearIfRequest(connection, jobId, requestId);
+                LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
                 return;
             }
 
@@ -432,38 +447,75 @@ public sealed class StallDetector : IBackgroundProcess
     }
 
     /// <summary>
-    /// One pass of the durable post-cancel workflow for one tuple (liveness plan §5 Rules 3-5). The
-    /// cheap reads run lock-free; every actual phase transition re-reads its inputs under the per-job
-    /// lock (review F4). The decision tree, in order: orphaned/terminal records self-heal; a cancel
-    /// whose transition never committed is retired (Rule 2 step 4) or, if another state won, superseded
-    /// (Rule 5 — identity-scoped cleanup only, never a stall retry on top of an exception retry); a
-    /// committed cancel waits for its ack within <see cref="LivenessOptions.AckGracePeriod"/> under a
-    /// fresh owner, blocks otherwise (Rule 4 — no queue row without an ack), and on a matching ack
-    /// either requeues through the shared helper or exhausts against the snapshot's budget.
+    /// One pass of the durable stall workflow for one tuple. Active and retry-pending discovery both
+    /// converge here; every classification and mutation happens from inputs re-read under the same
+    /// per-job lock. The retry-pending member is a discovery anchor only and is removed last.
     /// </summary>
     private void ProcessRetryPendingMember(IStorageConnection connection, JobStorage storage, string jobId, string executionId)
+        => ReconcileStallWorkflow(connection, storage, jobId, executionId);
+
+    private void ReconcileStallWorkflow(
+        IStorageConnection connection, JobStorage storage, string jobId, string executionId)
+        => RunUnderJobLock(connection, jobId, () =>
+            ReconcileStallWorkflowLocked(connection, storage, jobId, executionId));
+
+    private void ReconcileStallWorkflowLocked(
+        IStorageConnection connection, JobStorage storage, string jobId, string executionId)
     {
         var attempt = LivenessStore.ReadStallAttempt(connection, jobId, executionId);
-        if (attempt is null || attempt.Phase != StallAttemptRecord.PhaseCancelRequested)
+        if (attempt is null)
         {
-            // Orphaned tuple (a crash between a terminal phase write and this set removal) — self-heal.
+            // P-only prefix: BeginStallCancel cannot still be preparing it because both paths serialize
+            // on this lock. It is therefore an orphaned discovery entry.
             LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
             return;
         }
 
         if (TryGetJobData(connection, jobId) is null)
         {
-            // The job row expired or was removed — nothing left to govern.
+            // The job row expired or was removed. Job parameters expire with it; retire global indexes
+            // first and the discovery anchor last.
+            LivenessStore.EndContract(connection, jobId, executionId);
             LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-            LivenessStore.RemoveStalledMember(connection, jobId, executionId);
+            return;
+        }
+
+        if (attempt.Phase != StallAttemptRecord.PhaseCancelRequested)
+        {
+            RepairTerminalWorkflowIndexes(connection, jobId, executionId, attempt);
             return;
         }
 
         if (!IsCommittedCancel(connection, jobId, attempt))
         {
-            ResolveUncommittedCancel(connection, jobId, executionId, attempt);
+            if (IsProcessingUnderExecution(connection, jobId, executionId))
+            {
+                // A / A+M / P+A / P+A+M with no matching state commit: restore the last authoritative
+                // Processing state and leave the stall marker eligible for a later, freshly gated pass.
+                LivenessStore.ClearStallAttempt(connection, jobId, executionId);
+                CancellationRequestStore.ClearIfRequest(connection, jobId, attempt.RequestId);
+                LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
+                return;
+            }
+
+            // Another transition won. Preserve it and retire only this workflow's identity-scoped data.
+            LivenessStore.WriteStallAttempt(connection, jobId, attempt with
+            {
+                Phase = StallAttemptRecord.PhaseSuperseded,
+                UpdatedAt = DateTime.UtcNow,
+                Detail = "Another state transition won against the stall-cancel.",
+            });
+            CancellationRequestStore.ClearIfRequest(connection, jobId, attempt.RequestId);
+            LivenessStore.EndContract(connection, jobId, executionId);
+            LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
             return;
         }
+
+        // H is the matching request+execution commit authority. Repair a missing P entry before doing
+        // anything post-commit, then retire the now-non-Processing active tuple without hiding the
+        // surfaced stall.
+        LivenessStore.AddRetryPendingMember(connection, jobId, executionId);
+        LivenessStore.RemoveActiveMember(connection, jobId, executionId);
 
         var ack = CancellationRequestStore.ReadAck(connection, jobId, executionId, attempt.RequestId);
         if (ack is null)
@@ -473,9 +525,19 @@ public sealed class StallDetector : IBackgroundProcess
             var graceExpired = DateTime.UtcNow - attempt.CancelRequestedAt > _liveness.AckGracePeriod;
             if (ownerFresh && !graceExpired) return; // keep waiting — the watcher may not have fired yet
 
-            Block(connection, storage, jobId, executionId, attempt, ownerFresh
+            var why = ownerFresh
                 ? $"No acknowledgment within the {(int)_liveness.AckGracePeriod.TotalSeconds}s grace period — the body is likely hung beyond the reach of cancellation."
-                : "The owning server went absent or its heartbeat stale after the cancel committed — the execution's fate is unknowable.");
+                : "The owning server went absent or its heartbeat stale after the cancel committed — the execution's fate is unknowable.";
+            LivenessStore.WriteStallAttempt(connection, jobId, attempt with
+            {
+                Phase = StallAttemptRecord.PhaseBlocked,
+                UpdatedAt = DateTime.UtcNow,
+                Detail = why,
+            });
+            LivenessStore.AddStalledMember(connection, jobId, executionId);
+            TryAudit(storage, connection, "stall-retry-blocked", jobId, why, executionId,
+                new Dictionary<string, string> { ["RequestId"] = attempt.RequestId });
+            LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
             return;
         }
 
@@ -483,125 +545,73 @@ public sealed class StallDetector : IBackgroundProcess
         {
             // The body finished its work despite the cancel — re-running it would duplicate a completed
             // run, so the workflow ends here; the cancel-ack audit entry is the record.
-            RunUnderJobLock(connection, jobId, () =>
+            LivenessStore.WriteStallAttempt(connection, jobId, attempt with
             {
-                var current = LivenessStore.ReadStallAttempt(connection, jobId, executionId);
-                if (current is null || current.Phase != StallAttemptRecord.PhaseCancelRequested) return;
-                LivenessStore.WriteStallAttempt(connection, jobId, current with
-                {
-                    Phase = StallAttemptRecord.PhaseCompletedAnyway,
-                    UpdatedAt = DateTime.UtcNow,
-                });
-                LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-                LivenessStore.RemoveStalledMember(connection, jobId, executionId);
+                Phase = StallAttemptRecord.PhaseCompletedAnyway,
+                UpdatedAt = DateTime.UtcNow,
             });
+            LivenessStore.RemoveStalledMember(connection, jobId, executionId);
+            LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
             return;
         }
 
         // aborted | faulted — the execution observably stopped; the requeue decision (Rule 4).
-        RunUnderJobLock(connection, jobId, () =>
+        if (attempt.AttemptNumber > attempt.MaxRetries)
         {
-            var current = LivenessStore.ReadStallAttempt(connection, jobId, executionId);
-            if (current is null || current.Phase != StallAttemptRecord.PhaseCancelRequested) return;
-            if (!IsCommittedCancel(connection, jobId, current)) return; // moved again — next pass resolves
-
-            if (current.AttemptNumber > current.MaxRetries)
+            LivenessStore.WriteStallAttempt(connection, jobId, attempt with
             {
-                LivenessStore.WriteStallAttempt(connection, jobId, current with
-                {
-                    Phase = StallAttemptRecord.PhaseExhausted,
-                    UpdatedAt = DateTime.UtcNow,
-                    Detail = $"Retry budget spent ({current.MaxRetries}).",
-                });
-                LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-                LivenessStore.AddStalledMember(connection, jobId, executionId); // surfaced until it exits by hand or expiry
-                TryAudit(storage, connection, "stall-retry-exhausted", jobId,
-                    $"Stall-cancel acknowledged ({ack.Result}), but the retry budget ({current.MaxRetries}) is spent — the job stays Deleted.",
-                    executionId, new Dictionary<string, string> { ["RequestId"] = current.RequestId });
-                return;
-            }
-
-            // Budget write first and idempotently (the count IS this attempt's number): a crash between
-            // it and the requeue re-runs this decision next pass with the same outcome, never a double
-            // increment.
-            LivenessStore.WriteStallRetryCount(connection, jobId, current.AttemptNumber);
-
-            var delay = TimeSpan.FromSeconds(current.RetryDelaySeconds);
-            var requeued = JobRequeue.TryRequeue(storage, connection, jobId, DeletedState.StateName, delay,
-                $"Stall retry {current.AttemptNumber} of {current.MaxRetries} by {_liveness.ActorName}");
-            if (!requeued) return; // another actor moved the job first — superseded on the next pass
-
-            LivenessStore.WriteStallAttempt(connection, jobId, current with
-            {
-                Phase = StallAttemptRecord.PhaseRetried,
+                Phase = StallAttemptRecord.PhaseExhausted,
                 UpdatedAt = DateTime.UtcNow,
+                Detail = $"Retry budget spent ({attempt.MaxRetries}).",
             });
+            LivenessStore.AddStalledMember(connection, jobId, executionId); // surfaced until it exits by hand or expiry
+            TryAudit(storage, connection, "stall-retry-exhausted", jobId,
+                $"Stall-cancel acknowledged ({ack.Result}), but the retry budget ({attempt.MaxRetries}) is spent — the job stays Deleted.",
+                executionId, new Dictionary<string, string> { ["RequestId"] = attempt.RequestId });
             LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-            LivenessStore.RemoveStalledMember(connection, jobId, executionId);
-            TryAudit(storage, connection, "stall-retry", jobId,
-                $"Stall-cancel acknowledged ({ack.Result}); retry {current.AttemptNumber} of {current.MaxRetries}" +
-                (current.RetryDelaySeconds > 0 ? $" scheduled in {current.RetryDelaySeconds}s." : " enqueued."),
-                executionId, new Dictionary<string, string> { ["RequestId"] = current.RequestId });
+            return;
+        }
+
+        // Budget write first and idempotently (the count IS this attempt's number): a crash between
+        // it and the requeue re-runs this decision with the same count, never a double increment.
+        LivenessStore.WriteStallRetryCount(connection, jobId, attempt.AttemptNumber);
+
+        var delay = TimeSpan.FromSeconds(attempt.RetryDelaySeconds);
+        var requeued = JobRequeue.TryRequeue(storage, connection, jobId, DeletedState.StateName, delay,
+            $"Stall retry {attempt.AttemptNumber} of {attempt.MaxRetries} by {_liveness.ActorName}");
+        if (!requeued) return; // another actor moved the job first — superseded on the next pass
+
+        LivenessStore.WriteStallAttempt(connection, jobId, attempt with
+        {
+            Phase = StallAttemptRecord.PhaseRetried,
+            UpdatedAt = DateTime.UtcNow,
         });
+        LivenessStore.RemoveStalledMember(connection, jobId, executionId);
+        TryAudit(storage, connection, "stall-retry", jobId,
+            $"Stall-cancel acknowledged ({ack.Result}); retry {attempt.AttemptNumber} of {attempt.MaxRetries}" +
+            (attempt.RetryDelaySeconds > 0 ? $" scheduled in {attempt.RetryDelaySeconds}s." : " enqueued."),
+            executionId, new Dictionary<string, string> { ["RequestId"] = attempt.RequestId });
+        LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
     }
 
-    /// <summary>
-    /// A pending tuple whose cancel isn't the job's current state: either the transition never happened
-    /// (crash inside the prepare window — retire the request, Rule 2 step 4, and let the still-standing
-    /// flag re-evaluate next pass) or another Hangfire transition won (Rule 5/review F6 — Superseded:
-    /// identity-scoped cleanup of our own pending data only, the winner is never touched).
-    /// </summary>
-    private void ResolveUncommittedCancel(IStorageConnection connection, string jobId, string executionId, StallAttemptRecord attempt)
+    private static void RepairTerminalWorkflowIndexes(
+        IStorageConnection connection, string jobId, string executionId, StallAttemptRecord attempt)
     {
-        RunUnderJobLock(connection, jobId, () =>
+        if (!IsProcessingUnderExecution(connection, jobId, executionId))
         {
-            var current = LivenessStore.ReadStallAttempt(connection, jobId, executionId);
-            if (current is null || current.Phase != StallAttemptRecord.PhaseCancelRequested) return;
-            if (IsCommittedCancel(connection, jobId, current)) return; // landed after all — next pass proceeds
-
-            if (IsProcessingUnderExecution(connection, jobId, executionId))
+            if (attempt.Phase is StallAttemptRecord.PhaseBlocked or StallAttemptRecord.PhaseExhausted
+                && IsCommittedCancel(connection, jobId, attempt))
             {
-                LivenessStore.ClearStallAttempt(connection, jobId, executionId);
-                LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-                CancellationRequestStore.ClearIfRequest(connection, jobId, current.RequestId);
-                return;
+                LivenessStore.RemoveActiveMember(connection, jobId, executionId);
+                LivenessStore.AddStalledMember(connection, jobId, executionId);
             }
-
-            LivenessStore.WriteStallAttempt(connection, jobId, current with
+            else
             {
-                Phase = StallAttemptRecord.PhaseSuperseded,
-                UpdatedAt = DateTime.UtcNow,
-                Detail = "Another state transition won against the stall-cancel.",
-            });
-            LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-            LivenessStore.RemoveStalledMember(connection, jobId, executionId);
-            CancellationRequestStore.ClearIfRequest(connection, jobId, current.RequestId);
-        });
-    }
+                LivenessStore.EndContract(connection, jobId, executionId);
+            }
+        }
 
-    /// <summary>The Rule-4 blocked terminal: surfaced, audited, human-only exit — and no queue row, ever.</summary>
-    private void Block(
-        IStorageConnection connection, JobStorage storage, string jobId, string executionId,
-        StallAttemptRecord attempt, string why)
-    {
-        RunUnderJobLock(connection, jobId, () =>
-        {
-            var current = LivenessStore.ReadStallAttempt(connection, jobId, executionId);
-            if (current is null || current.Phase != StallAttemptRecord.PhaseCancelRequested) return;
-            if (CancellationRequestStore.ReadAck(connection, jobId, executionId, current.RequestId) is not null)
-                return; // the ack landed while we deliberated — next pass requeues instead
-
-            LivenessStore.WriteStallAttempt(connection, jobId, current with
-            {
-                Phase = StallAttemptRecord.PhaseBlocked,
-                UpdatedAt = DateTime.UtcNow,
-                Detail = why,
-            });
-            LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
-            LivenessStore.AddStalledMember(connection, jobId, executionId);
-            TryAudit(storage, connection, "stall-retry-blocked", jobId, why, executionId,
-                new Dictionary<string, string> { ["RequestId"] = current.RequestId });
-        });
+        LivenessStore.RemoveRetryPendingMember(connection, jobId, executionId);
     }
 
     private void RunUnderJobLock(IStorageConnection connection, string jobId, Action guarded)
@@ -624,7 +634,7 @@ public sealed class StallDetector : IBackgroundProcess
 
     /// <summary>Whether the job's current state is <b>this</b> attempt's committed cancel (state data is the commit record, §5 Rule 2).</summary>
     private static bool IsCommittedCancel(IStorageConnection connection, string jobId, StallAttemptRecord attempt)
-        => CancelledState.IsCommittedFor(connection, jobId, attempt.RequestId);
+        => CancelledState.IsCommittedFor(connection, jobId, attempt.RequestId, attempt.ExecutionId);
 
     /// <summary>
     /// The stalled-index retention rule for non-Processing entries: a tuple stays surfaced exactly while

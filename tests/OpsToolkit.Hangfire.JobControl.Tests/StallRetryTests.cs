@@ -125,6 +125,25 @@ public class StallRetryTests
     private static string? jobState(IStorageConnection connection, string jobId)
         => connection.GetJobData(jobId)?.State;
 
+    private static string seedPreparedAttempt(
+        IStorageConnection connection, string jobId, BeatRecord record, bool writeMarker)
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        var now = DateTime.UtcNow;
+        LivenessStore.WriteStall(connection, jobId, new StallMarker(
+            StallMarker.CurrentVersion, record.ExecutionId, now, record.Seq,
+            AcknowledgedBy: null, AcknowledgedAt: null, AcknowledgeReason: null));
+        LivenessStore.AddStalledMember(connection, jobId, record.ExecutionId);
+        LivenessStore.WriteStallAttempt(connection, jobId, new StallAttemptRecord(
+            StallAttemptRecord.CurrentVersion, record.ExecutionId, requestId,
+            StallAttemptRecord.PhaseCancelRequested, AttemptNumber: 1, record.MaxRetries,
+            record.RetryDelaySeconds, CancelRequestedAt: now, UpdatedAt: now, Detail: null));
+        if (writeMarker)
+            CancellationRequestStore.Write(
+                connection, jobId, "system:liveness", now, "seeded preparation", requestId, record.ExecutionId);
+        return requestId;
+    }
+
     // The full §5 loop (acceptance tests 7 + 22): flag → gated cancel whose CancelledState data is the
     // commit record → the execution's own JobAbortedException ack, recorded under the exact
     // request/execution identity even though it fires the instant the transition lands (review B2's
@@ -380,6 +399,146 @@ public class StallRetryTests
         LivenessStore.ReadRetryPendingMembers(connection).ShouldNotContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
 
         LivenessStore.EndContract(connection, jobId, record.ExecutionId);
+    }
+
+    // OPS-002: a pre-fix detector could terminate after A(e), before publishing P(e). The replacement
+    // must discover the attempt from the still-active tuple and retire the uncommitted preparation.
+    [Fact]
+    public void DetectorRestart_AfterAttemptWriteBeforePendingIndex_RepairsPreparation_Test()
+    {
+        var storage = buildStorage();
+        using var connection = storage.GetConnection();
+        var owner = announceFreshOwner(connection);
+        var jobId = createProcessingJob(connection);
+        var record = seedRetryContract(connection, jobId, owner);
+        seedPreparedAttempt(connection, jobId, record, writeMarker: false);
+
+        buildDetector(LeaseWindow).Scan(storage, uniqueServerId());
+
+        jobState(connection, jobId).ShouldBe(ProcessingState.StateName);
+        LivenessStore.ReadStallAttempt(connection, jobId, record.ExecutionId).ShouldBeNull();
+        CancellationRequestStore.Read(connection, jobId).ShouldBeNull();
+        LivenessStore.ReadRetryPendingMembers(connection)
+            .ShouldNotContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
+        LivenessStore.ReadStall(connection, jobId, record.ExecutionId).ShouldNotBeNull();
+        LivenessStore.ReadActiveMembers(connection)
+            .ShouldContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
+
+        LivenessStore.ClearStall(connection, jobId, record.ExecutionId);
+        LivenessStore.EndContract(connection, jobId, record.ExecutionId);
+    }
+
+    // OPS-002's second unreachable legacy prefix: A(e)+M without P(e). Marker cleanup must be scoped
+    // to the retired request and the authoritative Processing state must remain untouched.
+    [Fact]
+    public void DetectorRestart_AfterMarkerWriteBeforePendingIndex_RepairsPreparation_Test()
+    {
+        var storage = buildStorage();
+        using var connection = storage.GetConnection();
+        var owner = announceFreshOwner(connection);
+        var jobId = createProcessingJob(connection);
+        var record = seedRetryContract(connection, jobId, owner);
+        seedPreparedAttempt(connection, jobId, record, writeMarker: true);
+
+        buildDetector(LeaseWindow).Scan(storage, uniqueServerId());
+
+        jobState(connection, jobId).ShouldBe(ProcessingState.StateName);
+        LivenessStore.ReadStallAttempt(connection, jobId, record.ExecutionId).ShouldBeNull();
+        CancellationRequestStore.Read(connection, jobId).ShouldBeNull();
+        LivenessStore.ReadRetryPendingMembers(connection)
+            .ShouldNotContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
+        LivenessStore.ReadStall(connection, jobId, record.ExecutionId).ShouldNotBeNull();
+
+        LivenessStore.ClearStall(connection, jobId, record.ExecutionId);
+        LivenessStore.EndContract(connection, jobId, record.ExecutionId);
+    }
+
+    // If the cancel committed before the old writer died but P(e) did not, H repairs the discovery
+    // index. It remains cancel-requested and waits for the matching execution's acknowledgment.
+    [Fact]
+    public void DetectorRestart_CommittedCancelWithoutPendingIndex_ReindexesWorkflow_Test()
+    {
+        var storage = buildStorage();
+        using var connection = storage.GetConnection();
+        var owner = announceFreshOwner(connection);
+        var jobId = createProcessingJob(connection);
+        var record = seedRetryContract(connection, jobId, owner);
+        var requestId = seedPreparedAttempt(connection, jobId, record, writeMarker: true);
+        setState(connection, jobId, new CancelledState(requestId, record.ExecutionId));
+
+        buildDetector(LeaseWindow).Scan(storage, uniqueServerId());
+
+        jobState(connection, jobId).ShouldBe(DeletedState.StateName);
+        LivenessStore.ReadStallAttempt(connection, jobId, record.ExecutionId)!.Phase
+            .ShouldBe(StallAttemptRecord.PhaseCancelRequested);
+        LivenessStore.ReadRetryPendingMembers(connection)
+            .ShouldContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
+        LivenessStore.ReadActiveMembers(connection)
+            .ShouldNotContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
+        CancellationRequestStore.ReadAck(connection, jobId, record.ExecutionId, requestId).ShouldBeNull();
+    }
+
+    // P-only is an orphan only after taking the same job lock as BeginStallCancel. While a writer owns
+    // that lock, another detector cannot remove its just-published discovery anchor.
+    [Fact]
+    public async Task PendingOnlyPrefix_OrphanCleanupWaitsForPreparationLock_Test()
+    {
+        var storage = buildStorage();
+        using var connection = storage.GetConnection();
+        var owner = announceFreshOwner(connection);
+        var jobId = createProcessingJob(connection);
+        var record = seedRetryContract(connection, jobId, owner);
+        var member = LivenessStore.ActiveMember(jobId, record.ExecutionId);
+
+        Task scan;
+        using (connection.AcquireDistributedLock(
+                   LivenessStore.JobLockResource(jobId), TimeSpan.FromSeconds(2)))
+        {
+            LivenessStore.AddRetryPendingMember(connection, jobId, record.ExecutionId);
+            scan = Task.Run(() => buildDetector(LeaseWindow).Scan(storage, uniqueServerId()));
+            await Task.Delay(TimeSpan.FromMilliseconds(250));
+
+            LivenessStore.ReadRetryPendingMembers(connection).ShouldContain(member);
+            seedPreparedAttempt(connection, jobId, record, writeMarker: true);
+        }
+
+        await scan.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Once the live writer releases the lock without committing H, reconciliation safely retires
+        // the preparation and removes P last.
+        LivenessStore.ReadStallAttempt(connection, jobId, record.ExecutionId).ShouldBeNull();
+        LivenessStore.ReadRetryPendingMembers(connection).ShouldNotContain(member);
+        CancellationRequestStore.Read(connection, jobId).ShouldBeNull();
+
+        LivenessStore.ClearStall(connection, jobId, record.ExecutionId);
+        LivenessStore.EndContract(connection, jobId, record.ExecutionId);
+    }
+
+    // Request identity alone is insufficient: the committed state must also carry this workflow's
+    // execution identity. A foreign execution using the same request id is preserved as the winner.
+    [Fact]
+    public void CommittedCancelForForeignExecution_SupersedesPreparedAttempt_Test()
+    {
+        var storage = buildStorage();
+        using var connection = storage.GetConnection();
+        var owner = announceFreshOwner(connection);
+        var jobId = createProcessingJob(connection);
+        var record = seedRetryContract(connection, jobId, owner);
+        var requestId = seedPreparedAttempt(connection, jobId, record, writeMarker: true);
+        LivenessStore.AddRetryPendingMember(connection, jobId, record.ExecutionId);
+        var foreignExecutionId = $"foreign-{Guid.NewGuid():N}";
+        setState(connection, jobId, new CancelledState(requestId, foreignExecutionId));
+
+        buildDetector(LeaseWindow).Scan(storage, uniqueServerId());
+
+        var stateData = connection.GetStateData(jobId)!;
+        stateData.Data[CancelledState.RequestIdDataKey].ShouldBe(requestId);
+        stateData.Data[CancelledState.ExecutionIdDataKey].ShouldBe(foreignExecutionId);
+        LivenessStore.ReadStallAttempt(connection, jobId, record.ExecutionId)!.Phase
+            .ShouldBe(StallAttemptRecord.PhaseSuperseded);
+        LivenessStore.ReadRetryPendingMembers(connection)
+            .ShouldNotContain(LivenessStore.ActiveMember(jobId, record.ExecutionId));
+        CancellationRequestStore.Read(connection, jobId).ShouldBeNull();
     }
 
     // Acceptance test 11's determinism half (§5 Rule 5 / review F6): when another transition won against
