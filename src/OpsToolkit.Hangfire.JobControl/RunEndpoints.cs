@@ -747,6 +747,20 @@ public static class RunEndpoints
                 var pending = readGovernedStallCancel(connection, id);
                 if (pending is null)
                 {
+                    // The workflow may have settled as completed-anyway before this request took the
+                    // lock — the detector's sweep reads the same acknowledgment (OPS-003
+                    // §"Acknowledgment arriving during force-requeue") and whoever wins the per-job
+                    // lock records the settle. The operator's answer must not depend on who won:
+                    // report the changed outcome, never the generic "use the ordinary requeue" hint,
+                    // which would invite a rerun without the duplicate-run warning.
+                    var settled = readSettledCompletedAnywayCancel(connection, id);
+                    if (settled is not null)
+                    {
+                        appendAudit("force-requeue-unacknowledged-stall", who, id, request.Reason, "completed-anyway",
+                            new Dictionary<string, string> { ["ExecutionId"] = settled.ExecutionId, ["RequestId"] = settled.RequestId });
+                        return completedAnywayRefusal();
+                    }
+
                     appendAudit("force-requeue-unacknowledged-stall", who, id, request.Reason, "not-eligible", detail: null);
                     return Results.Conflict(new
                     {
@@ -771,13 +785,7 @@ public static class RunEndpoints
                     LivenessStore.RemoveRetryPendingMember(connection, id, pending.ExecutionId);
                     appendAudit("force-requeue-unacknowledged-stall", who, id, request.Reason, "completed-anyway",
                         new Dictionary<string, string> { ["ExecutionId"] = pending.ExecutionId, ["RequestId"] = pending.RequestId });
-                    return Results.Conflict(new
-                    {
-                        error = "The cancelled execution completed its work before the override committed — " +
-                                "re-running it would duplicate a completed run. Rerun the job as its own " +
-                                "deliberate action if that is intended.",
-                        completedAnyway = true,
-                    });
+                    return completedAnywayRefusal();
                 }
 
                 if (!JobRequeue.TryRequeue(JobStorage.Current, connection, id, DeletedState.StateName,
@@ -942,6 +950,33 @@ public static class RunEndpoints
 
         return CancelledState.IsCommittedFor(connection, jobId, attempt.RequestId, attempt.ExecutionId) ? attempt : null;
     }
+
+    // The force-requeue refusal's second look: the same governed workflow after it already settled as
+    // completed-anyway (the detector's sweep or a racing requeue read the acknowledgment first). Scoped
+    // exactly like readGovernedStallCancel — the job's current state must still be that attempt's own
+    // committed cancel — so a workflow that settled long ago on a job that has since moved on never
+    // matches.
+    private static StallAttemptRecord? readSettledCompletedAnywayCancel(IStorageConnection connection, string jobId)
+    {
+        var executionId = LivenessStore.ReadCurrentExecutionId(connection, jobId);
+        if (executionId is null) return null;
+
+        var attempt = LivenessStore.ReadStallAttempt(connection, jobId, executionId);
+        if (attempt is null) return null;
+        if (attempt.Phase != StallAttemptRecord.PhaseCompletedAnyway) return null;
+
+        return CancelledState.IsCommittedFor(connection, jobId, attempt.RequestId, attempt.ExecutionId) ? attempt : null;
+    }
+
+    // The one refusal both completed-anyway exits share — settling the workflow here or finding it
+    // already settled — so the operator-facing answer cannot depend on which actor recorded the settle.
+    private static IResult completedAnywayRefusal() => Results.Conflict(new
+    {
+        error = "The cancelled execution completed its work before the override committed — " +
+                "re-running it would duplicate a completed run. Rerun the job as its own " +
+                "deliberate action if that is intended.",
+        completedAnyway = true,
+    });
 
     // Same Hangfire.PostgreSql 1.20.13 id-shape quirk noted on the GET /{id} handler above
     // (Convert.ToInt64(jobId) unguarded internally) — GetJobData shares the same storage-layer id

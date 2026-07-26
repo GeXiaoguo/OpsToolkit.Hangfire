@@ -288,6 +288,55 @@ public class StallRetryApiTests : IClassFixture<WebApplicationFactory<Program>>
         }
     }
 
+    // The same refusal when the workflow ALREADY settled: the detector's sweep (or a racing requeue)
+    // read the completed-anyway acknowledgment first and advanced the phase before the force-requeue
+    // took the job's lock. The operator's answer must not depend on who won that race — this replays
+    // deterministically the interleaving that made the ack-variant test above flake on CI once the
+    // detector could recover such workflows from the committed cancel itself.
+    [Fact]
+    public async Task ForceRequeue_AfterWorkflowSettledCompletedAnyway_IsRefusedWithChangedOutcome_Test()
+    {
+        var storage = JobStorage.Current;
+        var ownerServerId = await waitForHostServer();
+        var (jobId, executionId, requestId) = seedCancelRequested(storage, ownerServerId);
+
+        try
+        {
+            using (var connection = storage.GetConnection())
+            {
+                CancellationRequestStore.WriteAck(connection, jobId, new CancelAckRecord(
+                    CancelAckRecord.CurrentVersion, requestId, executionId,
+                    CancelAckRecord.ResultCompletedAnyway, DateTime.UtcNow));
+                // Settle exactly as StallDetector's workflow pass would on observing that ack.
+                LivenessStore.WriteStallAttempt(connection, jobId, new StallAttemptRecord(
+                    StallAttemptRecord.CurrentVersion, executionId, requestId,
+                    StallAttemptRecord.PhaseCompletedAnyway, AttemptNumber: 1, MaxRetries: 3,
+                    RetryDelaySeconds: 0, CancelRequestedAt: DateTime.UtcNow, UpdatedAt: DateTime.UtcNow,
+                    Detail: null));
+                LivenessStore.RemoveStalledMember(connection, jobId, executionId);
+            }
+
+            var force = await _client.PostAsJsonAsync(
+                $"/hangfire/api/runs/{jobId}/force-requeue",
+                new { reason = "stale override — workflow already settled", expectedState = "Deleted" });
+            force.StatusCode.ShouldBe(HttpStatusCode.Conflict);
+            (await force.Content.ReadAsStringAsync()).ShouldContain("completedAnyway");
+            getJobState(jobId).ShouldBe("Deleted");
+
+            var audit = await waitForAuditAction(jobId, "force-requeue-unacknowledged-stall");
+            audit.ShouldNotBeNull();
+            audit!.Outcome.ShouldBe("completed-anyway");
+            audit.Detail!["ExecutionId"].ShouldBe(executionId);
+            audit.Detail["RequestId"].ShouldBe(requestId);
+        }
+        finally
+        {
+            using var connection = storage.GetConnection();
+            LivenessStore.ClearStall(connection, jobId, executionId);
+            LivenessStore.EndContract(connection, jobId, executionId);
+        }
+    }
+
     // OPS-003 host requirement: in governed mode the built-in Dashboard is read-only — its native
     // requeue (which knows the state name but none of OpsToolkit's cancellation/ack/audit records) is
     // unavailable, while OpsToolkit's own authorized mutation endpoints keep working.
