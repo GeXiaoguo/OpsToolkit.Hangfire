@@ -23,7 +23,7 @@ Every operator or system intervention made through OpsToolkit creates an audit e
 
 Audit entries are stored in Hangfire storage and retained up to a configurable count. No toolkit-specific table, migration, or cleanup job is required. Separate view and manage policies protect reads and mutations. Expected-state checks and per-job locks reject actions based on stale or concurrently changing job state.
 
-![Operator audit trail showing actor, action, job, reason, and outcome](docs/images/audit-trail.png)
+![Operator audit trail showing actor, action, job, reason, and outcome](https://raw.githubusercontent.com/GeXiaoguo/OpsToolkit.Hangfire/main/docs/images/audit-trail.png)
 
 ### 2. Long-running job support
 
@@ -33,7 +33,7 @@ Stall detection is flag-only by default. A job can explicitly opt in to governed
 
 Operators can cancel queued, scheduled, or processing jobs. Mid-flight cancellation is cooperative: a running job must observe a `CancellationToken` or `IJobCancellationToken`. OpsToolkit records whether the job stopped, faulted, or completed anyway. It blocks normal requeue until the cancelled execution acknowledges that it has stopped.
 
-![Long-running job reporting heartbeat progress in the Processing view](docs/images/long-running-job-progress.png)
+![Long-running job reporting heartbeat progress in the Processing view](https://raw.githubusercontent.com/GeXiaoguo/OpsToolkit.Hangfire/main/docs/images/long-running-job-progress.png)
 
 ### 3. Persisted runtime parameter and cron overrides
 
@@ -45,7 +45,7 @@ effective value = operator override ?? code default
 
 OpsToolkit validates each override against the deployed job definition before saving it. Cron and parameter overrides can be reset independently to their code defaults and reconciled on demand. An operator can also invoke a one-off run with edited parameter values, with the option to persist those values for later scheduled runs.
 
-![Runtime parameter override editor with deployed defaults and validation](docs/images/runtime-overrides.png)
+![Runtime parameter override editor with deployed defaults and validation](https://raw.githubusercontent.com/GeXiaoguo/OpsToolkit.Hangfire/main/docs/images/runtime-overrides.png)
 
 ### 4. Persisted disable
 
