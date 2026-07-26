@@ -1,6 +1,6 @@
 # OpsToolkit.Hangfire
 
-Hangfire provides the scheduling and execution engine. `OpsToolkit.Hangfire` adds the operator control plane needed when background jobs become business-critical, long-running production workflows.
+Hangfire provides the scheduling and execution engine. `OpsToolkit.Hangfire` adds the operator control plane needed when background jobs become business-critical production workflows, especially when they run for a long time.
 
 These are not convenience features: they are operational safeguards commonly expected from enterprise job systems but not provided by Hangfire's native Dashboard.
 
