@@ -165,10 +165,36 @@
   .lookup-box:focus-within { border-color: var(--navy); box-shadow: 0 0 0 3px rgba(0,42,97,0.12); }
   .lookup-box svg { color: var(--text-tertiary); }
   .lookup-box input { flex: 1; border: none; outline: none; background: transparent; font: inherit; font-size: 13px; color: var(--text-primary); min-width: 0; }
+  .beat-bar-track.beat-bar-wide { width: 100%; }
+  .drawer-panel { border: 1px solid var(--hairline); border-radius: 10px; padding: 13px 15px; margin: 0 0 22px; }
+  .drawer-panel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .drawer-panel-body { font-size: 12.5px; color: var(--text-secondary); margin-top: 8px; line-height: 1.5; word-break: break-word; }
+  .drawer-panel-meta { font-size: 11.5px; color: var(--text-tertiary); margin-top: 6px; }
+  .trace-details { margin-top: 10px; }
+  .trace-details summary { font-size: 12px; font-weight: 600; color: var(--text-secondary); cursor: pointer; }
+  .trace-details pre { margin: 8px 0 0; padding: 10px 12px; background: var(--surface); border-radius: 8px; font-size: 11px; line-height: 1.5; overflow-x: auto; }
   @media (max-width: 920px) {
-    .table-card { overflow-x: auto; }
+    /* Scroll-shadow backgrounds (the classic local/scroll-attachment trick): the edge shadows only
+       show while more columns are hidden in that direction — the horizontal scroll is discoverable
+       without any JS scroll listeners. */
+    .table-card {
+      overflow-x: auto;
+      background:
+        linear-gradient(to right, #fff 30%, rgba(255,255,255,0)) 0 0,
+        linear-gradient(to left, #fff 30%, rgba(255,255,255,0)) 100% 0,
+        radial-gradient(farthest-side at 0 50%, rgba(12,13,14,0.16), transparent) 0 0,
+        radial-gradient(farthest-side at 100% 50%, rgba(12,13,14,0.16), transparent) 100% 0;
+      background-repeat: no-repeat;
+      background-size: 48px 100%, 48px 100%, 16px 100%, 16px 100%;
+      background-attachment: local, local, scroll, scroll;
+    }
     .table-card table { min-width: 880px; }
     main { padding: 24px 16px 96px; }
+  }
+  @media (max-width: 640px) {
+    header.topbar { height: auto; min-height: 56px; flex-wrap: wrap; row-gap: 4px; padding: 10px 16px; }
+    .toolbar { flex-wrap: wrap; }
+    .lookup-box { flex: 1 1 100%; }
   }
 </style>
 </head>
@@ -265,6 +291,33 @@
     function detailFor(id) {
       var props = { "CurrentCulture": "en-AU", "RetryCount": "0" };
       var history = [{ stateName: "Enqueued", createdAt: iso(-30 * MIN), reason: "Triggered by recurring job scheduler", data: { queue: "default" } }];
+      // Rows on the live tabs get a matching newest state entry, so the drawer's state pill and
+      // failure panel render in preview exactly as they do against the real monitoring API
+      // (JobDetailsDto.History is newest-first).
+      var processingRow = lists.processing.filter(function (r) { return r.id === id; })[0];
+      if (processingRow) {
+        var startOffset = new Date(processingRow.startedAt).getTime() - Date.now();
+        history = [{ stateName: "Processing", createdAt: processingRow.startedAt, reason: null, data: { serverId: processingRow.serverId } }];
+        history.push({ stateName: "Enqueued", createdAt: iso(startOffset - MIN), reason: "Triggered by recurring job scheduler", data: { queue: "default" } });
+      }
+      var failedRow = lists.failed.filter(function (r) { return r.id === id; })[0];
+      if (failedRow) {
+        history = [{
+          stateName: "Failed", createdAt: failedRow.failedAt, reason: "An exception occurred during processing of the background job.",
+          data: {
+            exceptionType: failedRow.exceptionType, exceptionMessage: failedRow.exceptionMessage,
+            exceptionDetails: failedRow.exceptionType + ": " + failedRow.exceptionMessage +
+              "\n   at CreditJobs.RefreshBureauFiles(String provider, CancellationToken cancellationToken)" +
+              "\n   at lambda_method(Closure, Object, Object[])" +
+              "\n   at Hangfire.Server.BackgroundJobPerformer.PerformJobWithFilters(...)",
+          },
+        }, { stateName: "Processing", createdAt: iso(-4 * HR), reason: null, data: { serverId: "app-01:4821" } },
+        { stateName: "Enqueued", createdAt: iso(-4 * HR - MIN), reason: "Triggered by recurring job scheduler", data: { queue: "default" } }];
+      }
+      var succeededRow = lists.succeeded.filter(function (r) { return r.id === id; })[0];
+      if (succeededRow) {
+        history = [{ stateName: "Succeeded", createdAt: succeededRow.succeededAt, reason: null, data: { performanceDuration: String(succeededRow.durationMs) } }].concat(history);
+      }
       if (id === "882501") {
         props["JobControl.CancelRequested"] = JSON.stringify({ v: 1, by: "m.chen", at: iso(-25 * MIN), reason: "Stuck reconciliation — killing before it retries" });
         history = [
@@ -525,12 +578,12 @@
     html += '<button class="btn-outline-navy" data-action="refresh">' + icon("refresh", 18) + 'Refresh</button>';
     html += '</div>';
 
-    html += '<div class="state-tabs">';
+    html += '<div class="state-tabs" role="tablist" aria-label="Job states">';
     TABS.forEach(function (t) {
       var active = state.tab === t.key;
       var count = state.stats ? state.stats[t.statKey] : null;
       var badgeCls = t.key === "failed" && count > 0 ? " badge-danger" : "";
-      html += '<button class="state-tab-btn' + (active ? ' active' : '') + '" data-action="select-tab" data-tab="' + t.key + '">' +
+      html += '<button class="state-tab-btn' + (active ? ' active' : '') + '" role="tab" aria-selected="' + active + '" data-action="select-tab" data-tab="' + t.key + '">' +
         t.label + (count != null ? '<span class="badge' + badgeCls + '">' + count + '</span>' : '') + '</button>';
     });
     html += '</div>';
@@ -547,7 +600,7 @@
       html += '<div></div>';
     }
     html += '<div class="lookup-box">' + icon("search", 16) +
-      '<input id="job-lookup" data-action="job-lookup" value="' + escapeAttr(state.lookupDraft) + '" placeholder="Open job by ID" title="Paste a job ID and press Enter">' +
+      '<input id="job-lookup" data-action="job-lookup" value="' + escapeAttr(state.lookupDraft) + '" placeholder="Open job by ID" aria-label="Open job by ID" title="Paste a job ID and press Enter">' +
       '</div>';
     html += '</div>';
 
@@ -779,7 +832,7 @@
     if (beat.percent != null) {
       var pct = Math.max(0, Math.min(100, beat.percent));
       pctText = Math.round(pct) + "% · ";
-      html += '<div class="beat-bar-track"><div class="beat-bar-fill" style="width:' + pct + '%' + (beat.stalled ? ';background:var(--danger-text)' : '') + '"></div></div>';
+      html += '<div class="beat-bar-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(pct) + '" aria-label="Job progress"><div class="beat-bar-fill" style="width:' + pct + '%' + (beat.stalled ? ';background:var(--danger-text)' : '') + '"></div></div>';
     }
     if (beat.message) {
       html += '<div class="beat-message" title="' + escapeAttr(beat.message) + '">' + escapeHtml(beat.message) + '</div>';
@@ -814,15 +867,82 @@
     return html;
   }
 
+  // The list row's live beat for a Processing drawer — beat data rides on the monitoring rows, not
+  // the details payload, so it's only available when the drawer was opened from the Processing tab.
+  function processingBeatFor(d) {
+    if (state.detailTab !== "processing") return null;
+    var row = tabState("processing").rows.filter(function (r) { return r.id === d.id; })[0];
+    return row ? row.beat : null;
+  }
+
+  // The failure that made this run land on the Failed tab. Preferred source is the newest Failed
+  // history entry (works for lookup-opened drawers too, and carries the stack trace); the Failed
+  // list row is the fallback when history hasn't recorded the exception data.
+  function failureInfo(d) {
+    var newest = (d.history || [])[0];
+    var failedEntry = newest && newest.stateName === "Failed" ? newest : null;
+    if (failedEntry && failedEntry.data && (failedEntry.data.exceptionType || failedEntry.data.exceptionMessage)) {
+      return { type: failedEntry.data.exceptionType, message: failedEntry.data.exceptionMessage, details: failedEntry.data.exceptionDetails };
+    }
+    if (state.detailTab !== "failed") return null;
+    var row = tabState("failed").rows.filter(function (r) { return r.id === d.id; })[0];
+    return row ? { type: row.exceptionType, message: row.exceptionMessage, details: null } : null;
+  }
+
+  // Drawer-scale mirror of beatCell: the row's stall/progress signal is why the operator opened the
+  // drawer, so it renders here too (full-width bar, untruncated message, Acknowledge in place).
+  function renderBeatPanel(beat, jobId) {
+    var html = '<div class="drawer-panel">';
+    html += '<div class="drawer-panel-head">' + icon("history", 16) + '<strong style="font-size:13px">Heartbeat</strong>';
+    if (beat.stalled) {
+      html += '<span class="pill pill-danger">' + icon("error", 12) + 'Stalled</span>';
+      if (beat.acknowledged) html += '<span class="pill pill-neutral">Acknowledged</span>';
+    } else if (beat.overdue) {
+      html += '<span class="pill pill-warning">' + icon("error", 12) + 'Beat overdue</span>';
+    }
+    html += '</div>';
+    if (beat.percent != null) {
+      var pct = Math.max(0, Math.min(100, beat.percent));
+      html += '<div class="beat-bar-track beat-bar-wide" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + Math.round(pct) + '" aria-label="Job progress" style="margin-top:10px">' +
+        '<div class="beat-bar-fill" style="width:' + pct + '%' + (beat.stalled ? ';background:var(--danger-text)' : '') + '"></div></div>';
+    }
+    if (beat.message) html += '<div class="drawer-panel-body">' + (beat.percent != null ? Math.round(Math.max(0, Math.min(100, beat.percent))) + '% · ' : '') + escapeHtml(beat.message) + '</div>';
+    html += '<div class="drawer-panel-meta">last beat ' + escapeHtml(fmtRel(beat.lastBeatAt) || "—") +
+      (beat.lastBeatAt ? ' · ' + escapeHtml(fmtAbs(beat.lastBeatAt)) : '') +
+      (beat.timeoutSeconds ? ' · contract timeout ' + beat.timeoutSeconds + 's' : '') + '</div>';
+    if (beat.stalled && !beat.acknowledged) {
+      html += '<div style="margin-top:12px"><button class="btn-ghost-ring" data-action="ask-acknowledge" data-id="' + escapeAttr(jobId) + '">' +
+        icon("checkCircle", 15) + 'Acknowledge</button></div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderFailurePanel(exc) {
+    var html = '<div class="drawer-panel" style="border-color:var(--danger-border)">';
+    html += '<div class="drawer-panel-head">' + icon("error", 16, "color:var(--danger-text)") + '<strong style="font-size:13px">Failed</strong>' +
+      (exc.type ? '<code style="font-size:12px;color:var(--danger-text)">' + escapeHtml(exc.type) + '</code>' : '') + '</div>';
+    if (exc.message) html += '<div class="drawer-panel-body">' + escapeHtml(exc.message) + '</div>';
+    if (exc.details) {
+      html += '<details class="trace-details"><summary>Stack trace</summary><pre>' + escapeHtml(exc.details) + '</pre></details>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function renderDrawer() {
     var settled = state.drawerSettled ? " settled" : "";
     state.drawerSettled = true;
-    var html = '<div class="scrim' + settled + '" data-action="close-detail"></div><aside class="drawer' + settled + '">';
+    var currentState = state.detail && state.detail.history && state.detail.history.length > 0
+      ? state.detail.history[0].stateName : null;
+    var html = '<div class="scrim' + settled + '" data-action="close-detail"></div>' +
+      '<aside class="drawer' + settled + '" role="dialog" aria-modal="true" aria-label="Job ' + escapeAttr(state.detailId) + ' details">';
     html += '<div class="drawer-head"><div class="drawer-title-row"><div style="min-width:0">' +
-      '<h3 class="drawer-title">' + escapeHtml(state.detailId) +
-      ' <button class="copy-id-btn" data-action="copy-id" title="Copy job ID">' + icon("contentCopy", 15) + '</button></h3>' +
+      '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3 class="drawer-title">' + escapeHtml(state.detailId) +
+      ' <button class="copy-id-btn" data-action="copy-id" title="Copy job ID" aria-label="Copy job ID">' + icon("contentCopy", 15) + '</button></h3>' +
+      (currentState ? statePill(currentState) : '') + '</div>' +
       '<div class="drawer-method">' + escapeHtml((state.detail && state.detail.jobDisplayName) || "") + '</div></div>' +
-      '<button class="drawer-close" data-action="close-detail">' + icon("close", 20) + '</button></div></div>';
+      '<button id="drawer-close-btn" class="drawer-close" data-action="close-detail" aria-label="Close details">' + icon("close", 20) + '</button></div></div>';
 
     html += '<div class="drawer-body">';
     if (state.detailError) {
@@ -833,6 +953,12 @@
       var d = state.detail;
       var actionRow = renderDrawerActionRow(d);
       if (actionRow) html += actionRow;
+
+      var beat = processingBeatFor(d);
+      if (beat) html += renderBeatPanel(beat, d.id);
+
+      var failure = failureInfo(d);
+      if (failure) html += renderFailurePanel(failure);
 
       var marker = parseCancelMarker(d.properties);
       if (marker) html += renderCancelPanel(marker);
@@ -901,18 +1027,23 @@
       '<span style="font-size:11.5px;color:var(--text-tertiary)">' + escapeHtml(fmtAbs(h.createdAt)) + '</span></div>';
     if (h.reason) html += '<div class="history-reason">' + escapeHtml(h.reason) + '</div>';
     var data = h.data || {};
-    var dataKeys = Object.keys(data);
+    // A stack trace crammed into a key=value chip is unreadable — it gets its own collapsible block.
+    var dataKeys = Object.keys(data).filter(function (k) { return k !== "exceptionDetails"; });
     if (dataKeys.length > 0) {
       html += '<div class="history-data">';
       dataKeys.forEach(function (k) { html += '<span class="history-data-chip">' + escapeHtml(k) + '=' + escapeHtml(data[k]) + '</span>'; });
       html += '</div>';
+    }
+    if (data.exceptionDetails) {
+      html += '<details class="trace-details"><summary>Stack trace</summary><pre>' + escapeHtml(data.exceptionDetails) + '</pre></details>';
     }
     html += '</div>';
     return html;
   }
 
   function renderToast() {
-    return '<div class="toast">' + icon(state.toast.icon, 18) + escapeHtml(state.toast.message) + '</div>';
+    // role="status" is an implicit polite live region — screen readers announce the confirmation.
+    return '<div class="toast" role="status">' + icon(state.toast.icon, 18) + escapeHtml(state.toast.message) + '</div>';
   }
 
   // marker: {v, by, at, reason} (§2.1). Live status is resolved from this job's own audit entries
@@ -953,9 +1084,9 @@
     var reasonValid = state.cancelReasonDraft.trim().length > 0;
     var settledCls = state.modalSettled ? " settled" : "";
     state.modalSettled = true;
-    var html = '<div class="modal-scrim' + settledCls + '"><div class="modal-box">';
+    var html = '<div class="modal-scrim' + settledCls + '"><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="cancel-modal-title">';
     html += '<div class="modal-head"><div class="modal-icon" style="background:var(--danger-bg)">' + icon("block", 22) + '</div>' +
-      '<div><h3 class="modal-title">Cancel ' + escapeHtml(m.jobId) + '</h3>' +
+      '<div><h3 class="modal-title" id="cancel-modal-title">Cancel ' + escapeHtml(m.jobId) + '</h3>' +
       '<p class="modal-body-text">Requests a stop: the job moves to <b>Deleted</b> immediately' +
       (m.expectedState === "Processing" ? ', and its running body is asked to stop within a few seconds. A job body that never checks for cancellation runs to completion regardless — that gets recorded too.' : '.') +
       '</p></div></div>';
@@ -998,10 +1129,10 @@
       bodyText = "Re-enqueues this job to run again.";
     }
 
-    var html = '<div class="modal-scrim' + (state.modalSettled ? " settled" : "") + '"><div class="modal-box">';
+    var html = '<div class="modal-scrim' + (state.modalSettled ? " settled" : "") + '"><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="action-modal-title">';
     state.modalSettled = true;
     html += '<div class="modal-head"><div class="modal-icon" style="background:' + iconBg + '">' + icon(iconName, 22) + '</div>' +
-      '<div><h3 class="modal-title">' + escapeHtml(verb) + ' ' + escapeHtml(m.jobId) + '</h3>' +
+      '<div><h3 class="modal-title" id="action-modal-title">' + escapeHtml(verb) + ' ' + escapeHtml(m.jobId) + '</h3>' +
       '<p class="modal-body-text">' + bodyText + '</p></div></div>';
     var reasonRequired = isAcknowledge || isForceRequeue;
     html += '<div style="margin-top:18px"><div class="reason-label">Reason ' +
@@ -1218,6 +1349,24 @@
     if (el) el.focus();
   }
 
+  // The drawer-close button has an id so render()'s focus preservation keeps focus on it across the
+  // re-renders that follow (detail load, audit polls).
+  function focusDrawer() {
+    var el = document.getElementById("drawer-close-btn");
+    if (el) el.focus();
+  }
+
+  // Keeps Tab cycling inside the topmost dialog — the behavior aria-modal="true" promises. Focus
+  // that has escaped (or was lost to a re-render) is pulled back to the dialog's first control.
+  function trapFocus(event, dialog) {
+    var focusables = dialog.querySelectorAll('button:not([disabled]), input, textarea, select, a[href], summary, [tabindex]:not([tabindex="-1"])');
+    if (focusables.length === 0) return;
+    var first = focusables[0], last = focusables[focusables.length - 1];
+    if (!dialog.contains(document.activeElement)) { event.preventDefault(); first.focus(); }
+    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+
   // ---------- event delegation ----------
   document.addEventListener("click", function (event) {
     // Background dismiss: only when the click lands directly on the scrim itself, not a bubbled click
@@ -1261,6 +1410,7 @@
         state.detailAudit = { entries: [], loading: false, loadError: null };
         state.drawerSettled = false;
         loadDetail(id);
+        focusDrawer();
         break;
       case "close-detail":
         state.detailId = null;
@@ -1380,7 +1530,14 @@
         state.detailAudit = { entries: [], loading: false, loadError: null };
         state.drawerSettled = false;
         loadDetail(lookupId);
+        focusDrawer();
       }
+      return;
+    }
+    // Tab stays inside the topmost dialog (a modal sits above the drawer) — see trapFocus.
+    if (event.key === "Tab") {
+      var dialog = document.querySelector(".modal-box") || document.querySelector(".drawer");
+      if (dialog) trapFocus(event, dialog);
       return;
     }
     // Cmd/Ctrl+Enter submits the open modal (plain Enter stays a newline in the reason textarea).

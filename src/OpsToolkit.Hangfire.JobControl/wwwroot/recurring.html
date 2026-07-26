@@ -86,7 +86,7 @@
   .job-dot { width: 8px; height: 8px; border-radius: 999px; flex-shrink: 0; }
   .job-id { font-size: 14px; font-weight: 600; }
   .job-method { font-family: var(--mono); font-size: 11.5px; color: var(--text-tertiary); margin-top: 2px; }
-  code.cron-chip { font-size: 12.5px; background: var(--surface); padding: 2px 7px; border-radius: 5px; }
+  code.cron-chip { font-size: 12.5px; background: var(--surface); padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
   .cron-human { font-size: 12px; color: var(--text-tertiary); margin-top: 4px; }
   .next-run-main { font-size: 13.5px; }
   .next-run-abs { font-size: 11.5px; color: var(--text-tertiary); margin-top: 2px; }
@@ -98,7 +98,7 @@
   .pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .pill-positive { background: var(--positive-bg); color: var(--positive-text); }
   .pill-warning { background: var(--warning-bg); color: var(--warning-text); }
-  .pill-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; }
+  .pill-sub { font-size: 11px; color: var(--text-tertiary); margin-top: 4px; white-space: nowrap; }
   .actions-cell { position: relative; white-space: nowrap; text-align: right; }
   .actions-inline { display: inline-flex; align-items: center; gap: 6px; }
   .btn-ghost-ring { height: 32px; padding: 0 14px; border: none; box-shadow: inset 0 0 0 1.5px var(--hairline); background: transparent; color: var(--text-secondary); border-radius: 999px; font-weight: 600; font-size: 13px; }
@@ -127,8 +127,10 @@
   .activity-reason { color: var(--text-tertiary); max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pill-neutral { background: var(--surface); color: var(--text-secondary); }
   .pill-info { background: var(--info-bg); color: var(--info-text); }
-  input.cron-input { width: 100%; height: 42px; padding: 0 13px; border: 1px solid var(--hairline); border-radius: 8px; font-family: var(--mono); font-size: 14px; color: var(--text-primary); outline: none; }
-  input.cron-input:focus { border-color: var(--navy); box-shadow: 0 0 0 3px rgba(0,42,97,0.12); }
+  /* The parameter form renders selects with this class too — the element-qualified selector left
+     them at browser-default width, visibly narrower than their sibling text inputs. */
+  input.cron-input, select.cron-input { width: 100%; height: 42px; padding: 0 13px; border: 1px solid var(--hairline); border-radius: 8px; font-family: var(--mono); font-size: 14px; color: var(--text-primary); outline: none; background: #fff; }
+  input.cron-input:focus, select.cron-input:focus { border-color: var(--navy); box-shadow: 0 0 0 3px rgba(0,42,97,0.12); }
   #status { color: var(--text-tertiary); font-size: 13px; margin-bottom: 12px; }
   #load-error { color: var(--danger-text); font-size: 13px; margin-bottom: 12px; }
 
@@ -198,9 +200,27 @@
   .toast-undo { border: none; background: transparent; color: #9db9ff; font-weight: 600; font-size: 13px; padding: 0 2px; }
   .toast-undo:hover { text-decoration: underline; }
   @media (max-width: 920px) {
-    .table-card { overflow-x: auto; }
+    /* Scroll-shadow backgrounds (the classic local/scroll-attachment trick): the edge shadows only
+       show while more columns are hidden in that direction — the horizontal scroll is discoverable
+       without any JS scroll listeners. */
+    .table-card {
+      overflow-x: auto;
+      background:
+        linear-gradient(to right, #fff 30%, rgba(255,255,255,0)) 0 0,
+        linear-gradient(to left, #fff 30%, rgba(255,255,255,0)) 100% 0,
+        radial-gradient(farthest-side at 0 50%, rgba(12,13,14,0.16), transparent) 0 0,
+        radial-gradient(farthest-side at 100% 50%, rgba(12,13,14,0.16), transparent) 100% 0;
+      background-repeat: no-repeat;
+      background-size: 48px 100%, 48px 100%, 16px 100%, 16px 100%;
+      background-attachment: local, local, scroll, scroll;
+    }
     .table-card table { min-width: 880px; }
     main { padding: 24px 16px 96px; }
+  }
+  @media (max-width: 640px) {
+    header.topbar { height: auto; min-height: 56px; flex-wrap: wrap; row-gap: 4px; padding: 10px 16px; }
+    .head-actions { flex-wrap: wrap; width: 100%; }
+    .search-box { flex: 1 1 100%; min-width: 0; }
   }
 </style>
 </head>
@@ -569,10 +589,10 @@
       '</p></div>';
     html += '<div class="head-actions">';
     html += '<div class="search-box">' + icon("search", 18) +
-      '<input id="search-input" data-action="search" value="' + escapeAttr(state.search) + '" placeholder="Search jobs">' +
+      '<input id="search-input" data-action="search" value="' + escapeAttr(state.search) + '" placeholder="Search jobs" aria-label="Search jobs">' +
       (state.search
-        ? '<button class="search-clear" data-action="clear-search" title="Clear search">' + icon("close", 14) + '</button>'
-        : '<span class="kbd-hint">/</span>') +
+        ? '<button class="search-clear" data-action="clear-search" title="Clear search" aria-label="Clear search">' + icon("close", 14) + '</button>'
+        : '<span class="kbd-hint" aria-hidden="true">/</span>') +
       '</div>';
     if (!state.loading && overridesAvailable()) {
       html += '<button class="btn-outline-navy" data-action="reconcile" title="Re-assert effective schedules (override ?? code default) from stored state — drift repair after a mixed-version rollout">' + icon("history", 18) + 'Reconcile</button>';
@@ -634,7 +654,8 @@
   function sortableTh(label, key) {
     var active = state.sort && state.sort.key === key;
     var arrow = active ? icon("expandMore", 14, state.sort.dir === 1 ? "transform:rotate(180deg)" : "") : "";
-    return '<th class="sortable" data-action="sort" data-key="' + key + '" title="Sort by ' + escapeAttr(label.toLowerCase()) + '">' + label + arrow + '</th>';
+    var ariaSort = active ? ' aria-sort="' + (state.sort.dir === 1 ? "ascending" : "descending") + '"' : '';
+    return '<th class="sortable"' + ariaSort + ' data-action="sort" data-key="' + key + '" title="Sort by ' + escapeAttr(label.toLowerCase()) + '">' + label + arrow + '</th>';
   }
   function compareJobs(a, b, key) {
     function ts(iso, missing) { return iso ? new Date(iso).getTime() : missing; }
@@ -776,11 +797,11 @@
       : '<button class="btn-ghost-ring" data-action="disable" data-id="' + id + '">Disable</button>';
 
     var menu = state.openMenuId === job.id
-      ? '<div class="kebab-menu">' +
-        '<button class="kebab-item" data-action="trigger" data-id="' + id + '">' + icon("bolt", 18) + 'Trigger now</button>' +
-        '<button class="kebab-item" data-action="open-detail" data-id="' + id + '">' + icon("history", 18) + 'History</button>' +
+      ? '<div class="kebab-menu" role="menu">' +
+        '<button class="kebab-item" role="menuitem" data-action="trigger" data-id="' + id + '">' + icon("bolt", 18) + 'Trigger now</button>' +
+        '<button class="kebab-item" role="menuitem" data-action="open-detail" data-id="' + id + '">' + icon("history", 18) + 'History</button>' +
         '<div class="kebab-divider"></div>' +
-        '<button class="kebab-item danger" data-action="ask-delete" data-id="' + id + '">' + icon("delete", 18) + 'Delete</button>' +
+        '<button class="kebab-item danger" role="menuitem" data-action="ask-delete" data-id="' + id + '">' + icon("delete", 18) + 'Delete</button>' +
         '</div>'
       : '';
 
@@ -791,7 +812,7 @@
       '<td>' + lastCell + '</td>' +
       '<td>' + statusCell + '</td>' +
       '<td class="actions-cell"><div class="actions-inline" data-stop-row-click="1">' + actionBtn +
-        '<button class="kebab-btn" title="More actions" data-action="toggle-menu" data-id="' + id + '">' + icon("moreVert", 20) + '</button></div>' + menu + '</td>' +
+        '<button class="kebab-btn" title="More actions" aria-label="More actions" aria-haspopup="menu" aria-expanded="' + (state.openMenuId === job.id) + '" data-action="toggle-menu" data-id="' + id + '">' + icon("moreVert", 20) + '</button></div>' + menu + '</td>' +
       '</tr>';
   }
 
@@ -806,11 +827,12 @@
 
     var settled = state.drawerSettled ? " settled" : "";
     state.drawerSettled = true;
-    var html = '<div class="scrim' + settled + '" data-action="close-detail"></div><aside class="drawer' + settled + '">';
+    var html = '<div class="scrim' + settled + '" data-action="close-detail"></div>' +
+      '<aside class="drawer' + settled + '" role="dialog" aria-modal="true" aria-label="Job ' + id + ' details">';
     html += '<div class="drawer-head"><div class="drawer-title-row"><div style="min-width:0">' +
       '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3 class="drawer-title">' + escapeHtml(job.id) + '</h3>' + statusPill + '</div>' +
       '<div class="drawer-method">' + escapeHtml(job.jobDisplayName || "not available") + '</div></div>' +
-      '<button class="drawer-close" data-action="close-detail">' + icon("close", 20) + '</button></div>';
+      '<button id="drawer-close-btn" class="drawer-close" data-action="close-detail" aria-label="Close details">' + icon("close", 20) + '</button></div>';
 
     // Every override tab is real only for jobs declared through the host's registrar — overrides
     // and invoke need the code definition to rebuild the Job. declared === null means the host has
@@ -822,12 +844,12 @@
       : 'The host has not adopted operator overrides (no registrar configured)';
     function tabButton(key, label, pill) {
       if (!overrideTabsAvailable)
-        return '<button class="tab-btn disabled" disabled title="' + notDeclaredTitle + '">' + label + ' <span class="tab-soon">N/A</span></button>';
-      return '<button class="tab-btn' + (activeTab === key ? ' active' : '') + '" data-action="drawer-tab" data-tab="' + key + '">' + label + (pill || '') + '</button>';
+        return '<button class="tab-btn disabled" role="tab" aria-selected="false" disabled title="' + notDeclaredTitle + '">' + label + ' <span class="tab-soon">N/A</span></button>';
+      return '<button class="tab-btn' + (activeTab === key ? ' active' : '') + '" role="tab" aria-selected="' + (activeTab === key) + '" data-action="drawer-tab" data-tab="' + key + '">' + label + (pill || '') + '</button>';
     }
     var overridePill = ' <span class="tab-soon" style="background:var(--info-bg);color:var(--info-text)">override</span>';
-    html += '<div class="tabs">' +
-      '<button class="tab-btn' + (activeTab === "overview" ? ' active' : '') + '" data-action="drawer-tab" data-tab="overview">Overview</button>' +
+    html += '<div class="tabs" role="tablist" aria-label="Job detail sections">' +
+      '<button class="tab-btn' + (activeTab === "overview" ? ' active' : '') + '" role="tab" aria-selected="' + (activeTab === "overview") + '" data-action="drawer-tab" data-tab="overview">Overview</button>' +
       tabButton("schedule", "Schedule", hasActiveCronOverride(job) ? overridePill : '') +
       tabButton("parameters", "Parameters", hasActiveArgsOverride(job) ? overridePill : '') +
       tabButton("invoke", "Invoke", '') +
@@ -1115,11 +1137,11 @@
     var id = escapeHtml(state.modalJobId || "");
     var settledCls = state.modalSettled ? " settled" : "";
     state.modalSettled = true;
-    var html = '<div class="modal-scrim' + settledCls + '"><div class="modal-box">';
+    var html = '<div class="modal-scrim' + settledCls + '"><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title">';
     if (state.modal === "disable") {
       var reasonValid = state.reasonDraft.trim().length > 0;
       html += '<div class="modal-head"><div class="modal-icon" style="background:var(--warning-bg)">' + icon("pause", 22) + '</div>' +
-        '<div><h3 class="modal-title">Disable ' + id + '</h3>' +
+        '<div><h3 class="modal-title" id="modal-title">Disable ' + id + '</h3>' +
         '<p class="modal-body-text">The job stays scheduled but every fire is skipped until re-enabled. <b>Skipped runs are not backfilled.</b></p></div></div>';
       html += '<div style="margin-top:18px"><div class="reason-label">Reason <span style="color:var(--danger-text)">*</span></div>' +
         '<textarea id="disable-reason-input" class="reason-input" data-action="reason-input" rows="3" placeholder="e.g. Paused during payment-provider incident INC-1042">' + escapeHtml(state.reasonDraft) + '</textarea></div>';
@@ -1128,10 +1150,10 @@
         '<button class="btn-warning-fill" data-action="confirm-disable"' + (!reasonValid || state.modalBusy ? " disabled" : "") + '>Disable job</button></div>';
     } else if (state.modal === "delete") {
       html += '<div class="modal-head"><div class="modal-icon" style="background:var(--danger-bg)">' + icon("delete", 22) + '</div>' +
-        '<div><h3 class="modal-title">Delete ' + id + '</h3>' +
+        '<div><h3 class="modal-title" id="modal-title">Delete ' + id + '</h3>' +
         '<p class="modal-body-text">Removes the recurring job from storage. This <b>does not stop it firing again</b> — code re-registers it on the next deploy. To keep it off durably, disable it instead.</p></div></div>';
       if (state.modalError) html += '<div class="modal-error">' + escapeHtml(state.modalError) + '</div>';
-      html += '<div class="modal-footer"><button class="btn-text" data-action="close-modal">Cancel</button>' +
+      html += '<div class="modal-footer"><button id="modal-dismiss-btn" class="btn-text" data-action="close-modal">Cancel</button>' +
         '<button class="btn-danger-fill" data-action="confirm-delete"' + (state.modalBusy ? " disabled" : "") + '>Delete anyway</button></div>';
     }
     html += '</div></div>';
@@ -1139,7 +1161,9 @@
   }
 
   function renderToast() {
-    return '<div class="toast">' + icon(state.toast.icon, 18) + escapeHtml(state.toast.message) +
+    // role="status" is an implicit polite live region — screen readers announce the confirmation
+    // (and hear the Undo button exists).
+    return '<div class="toast" role="status">' + icon(state.toast.icon, 18) + escapeHtml(state.toast.message) +
       (state.toast.undo ? '<button class="toast-undo" data-action="toast-undo">Undo</button>' : '') + '</div>';
   }
 
@@ -1400,6 +1424,25 @@
       .catch(function (err) { showToast("Reconcile failed: " + err.message, "error"); });
   }
 
+  // ---------- focus management ----------
+  // The drawer-close button has an id so render()'s focus preservation keeps focus on it across
+  // the re-renders that follow (history load, tab switches).
+  function focusDrawer() {
+    var el = document.getElementById("drawer-close-btn");
+    if (el) el.focus();
+  }
+
+  // Keeps Tab cycling inside the topmost dialog — the behavior aria-modal="true" promises. Focus
+  // that has escaped (or was lost to a re-render) is pulled back to the dialog's first control.
+  function trapFocus(event, dialog) {
+    var focusables = dialog.querySelectorAll('button:not([disabled]), input, textarea, select, a[href], summary, [tabindex]:not([tabindex="-1"])');
+    if (focusables.length === 0) return;
+    var first = focusables[0], last = focusables[focusables.length - 1];
+    if (!dialog.contains(document.activeElement)) { event.preventDefault(); first.focus(); }
+    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  }
+
   // ---------- event delegation ----------
   document.addEventListener("click", function (event) {
     // Background dismiss: only when the click lands directly on the scrim itself, not a bubbled
@@ -1445,6 +1488,7 @@
       state.paramDrafts = {}; state.paramReasonDraft = ""; state.paramsError = null;
       state.invokeDrafts = {}; state.invokePersist = false; state.invokeReasonDraft = ""; state.invokeError = null;
       loadJobHistory(id);
+      focusDrawer();
       break;
     case "drawer-tab":
       state.drawerTab = target.getAttribute("data-tab");
@@ -1471,7 +1515,12 @@
       var reasonEl = document.getElementById("disable-reason-input");
       if (reasonEl) reasonEl.focus();
       break;
-    case "ask-delete": state.modal = "delete"; state.modalJobId = id; state.modalError = null; state.openMenuId = null; state.modalSettled = false; render(); break;
+    case "ask-delete":
+      state.modal = "delete"; state.modalJobId = id; state.modalError = null; state.openMenuId = null; state.modalSettled = false; render();
+      // No input to land in — focus the safe dismiss, not the destructive confirm.
+      var dismissEl = document.getElementById("modal-dismiss-btn");
+      if (dismissEl) dismissEl.focus();
+      break;
     case "enable": doEnable(id); break;
     case "trigger": doTrigger(id); state.openMenuId = null; render(); break;
     case "close-modal": state.modal = null; state.modalJobId = null; state.modalError = null; render(); break;
@@ -1552,6 +1601,12 @@
         var searchEl = document.getElementById("search-input");
         if (searchEl) { event.preventDefault(); searchEl.focus(); searchEl.select(); }
       }
+      return;
+    }
+    // Tab stays inside the topmost dialog (a modal sits above the drawer) — see trapFocus.
+    if (event.key === "Tab") {
+      var dialog = document.querySelector(".modal-box") || document.querySelector(".drawer");
+      if (dialog) trapFocus(event, dialog);
       return;
     }
     // Cmd/Ctrl+Enter submits the disable modal (plain Enter stays a newline in the reason textarea).
