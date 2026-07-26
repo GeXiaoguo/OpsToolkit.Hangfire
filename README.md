@@ -1,8 +1,19 @@
 # OpsToolkit.Hangfire
 
-Operational controls for Hangfire installations that need durable operator state, explicit authorization, and a clear record of every intervention.
+Hangfire provides the scheduling and execution engine. `OpsToolkit.Hangfire` adds the operator control plane needed when background jobs become business-critical, long-running production workflows.
 
-The first module, `OpsToolkit.Hangfire.JobControl`, adds two embedded, zero-build operator UIs and groups its capabilities around four operational needs.
+These are not convenience features: they are operational safeguards commonly expected from enterprise job systems but not provided by Hangfire's native Dashboard.
+
+## The enterprise operations gap
+
+| Enterprise need | Native Hangfire behavior | What OpsToolkit adds |
+|---|---|---|
+| Accountable intervention | Dashboard actions do not produce an operator audit trail containing the actor, reason, and outcome | A reasoned audit record for every intervention made through OpsToolkit |
+| Durable operational control | A recurring job deleted in the Dashboard is recreated the next time application code calls `RecurringJob.AddOrUpdate` | Persisted disable state that survives registration, restarts, and deployments |
+| Long-running job supervision | Server heartbeats show that a worker is alive, not that an individual job is still making progress; there is no job-level heartbeat or stall detector | Job heartbeats, progress reporting, stall detection, mid-flight cancellation, and cancellation acknowledgment |
+| Runtime configuration | The Dashboard does not provide durable cron or parameter overrides; code registration remains authoritative | Validated, persisted cron and parameter overrides with reset and reconciliation |
+
+The first module, `OpsToolkit.Hangfire.JobControl`, delivers these controls through two embedded, zero-build operator UIs.
 
 ## What it provides
 
