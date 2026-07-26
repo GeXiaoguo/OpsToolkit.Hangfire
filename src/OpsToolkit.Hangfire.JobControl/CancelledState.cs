@@ -58,11 +58,13 @@ public sealed class CancelledState : IState
 
     /// <summary>
     /// Whether the job's <b>current</b> state is the committed cancel carrying
-    /// <paramref name="requestId"/> — the one commit check of the protocol, shared by the stall
+    /// <paramref name="requestId"/> and <paramref name="executionId"/> — the one commit check of the
+    /// governed liveness protocol, shared by the stall
     /// detector's workflow driver and the requeue endpoints' Rule-4 guard so the two cannot drift
     /// (the same single-implementation rule as <see cref="JobRequeue"/>).
     /// </summary>
-    internal static bool IsCommittedFor(IStorageConnection connection, string jobId, string requestId)
+    internal static bool IsCommittedFor(
+        IStorageConnection connection, string jobId, string requestId, string executionId)
     {
         StateData? stateData;
         try
@@ -74,10 +76,16 @@ public sealed class CancelledState : IState
             return false; // the Hangfire.PostgreSql id-shape quirk RunEndpoints documents
         }
 
-        return stateData?.Data is not null
-            && DeletedState.StateName.Equals(stateData.Name, StringComparison.OrdinalIgnoreCase)
-            && stateData.Data.TryGetValue(RequestIdDataKey, out var committed)
-            && string.Equals(committed, requestId, StringComparison.Ordinal);
+        if (stateData?.Data is null
+            || !DeletedState.StateName.Equals(stateData.Name, StringComparison.OrdinalIgnoreCase)
+            || !stateData.Data.TryGetValue(RequestIdDataKey, out var committedRequestId)
+            || !string.Equals(committedRequestId, requestId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return stateData.Data.TryGetValue(ExecutionIdDataKey, out var committedExecutionId)
+            && string.Equals(committedExecutionId, executionId, StringComparison.Ordinal);
     }
 
     /// <summary>

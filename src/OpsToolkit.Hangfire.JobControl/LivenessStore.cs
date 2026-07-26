@@ -383,9 +383,11 @@ public static class LivenessStore
         => connection.SetJobParameter(jobId, StallRetryCountParameterName, count.ToString());
 
     /// <summary>
-    /// Indexes a tuple whose cancel is being committed — from here on the workflow's driver is this set,
-    /// not the active index (review F1: the self-heal rule removes a Deleted job from <c>active</c> on
-    /// the next pass, so pending entries must survive independently, across detector and server restarts).
+    /// Indexes a tuple whose cancel is being prepared or processed. This is a discovery anchor, never
+    /// proof that the cancel committed; from its first preparation write onward the workflow's driver
+    /// is this set, not the active index (review F1: the self-heal rule removes a Deleted job from
+    /// <c>active</c> on the next pass, so pending entries must survive independently, across detector
+    /// and server restarts).
     /// </summary>
     public static void AddRetryPendingMember(IStorageConnection connection, string jobId, string executionId)
     {
