@@ -23,6 +23,8 @@ Every operator or system intervention made through OpsToolkit creates an audit e
 
 Audit entries are stored in Hangfire storage and retained up to a configurable count. No toolkit-specific table, migration, or cleanup job is required. Separate view and manage policies protect reads and mutations. Expected-state checks and per-job locks reject actions based on stale or concurrently changing job state.
 
+![Operator audit trail showing actor, action, job, reason, and outcome](docs/images/audit-trail.png)
+
 ### 2. Long-running job support
 
 Add `[Heartbeat]` to a long-running job and call `context.Beat()` after real units of work complete. The Job Runs UI shows the latest heartbeat, percentage, and progress message. The stall detector flags executions whose progress has stopped and reports whether the detector itself is healthy.
@@ -30,6 +32,8 @@ Add `[Heartbeat]` to a long-running job and call `context.Beat()` after real uni
 Stall detection is flag-only by default. A job can explicitly opt in to governed retry-on-stall and set its own retry budget.
 
 Operators can cancel queued, scheduled, or processing jobs. Mid-flight cancellation is cooperative: a running job must observe a `CancellationToken` or `IJobCancellationToken`. OpsToolkit records whether the job stopped, faulted, or completed anyway. It blocks normal requeue until the cancelled execution acknowledges that it has stopped.
+
+![Long-running job reporting heartbeat progress in the Processing view](docs/images/long-running-job-progress.png)
 
 ### 3. Persisted runtime parameter and cron overrides
 
@@ -40,6 +44,8 @@ effective value = operator override ?? code default
 ```
 
 OpsToolkit validates each override against the deployed job definition before saving it. Cron and parameter overrides can be reset independently to their code defaults and reconciled on demand. An operator can also invoke a one-off run with edited parameter values, with the option to persist those values for later scheduled runs.
+
+![Runtime parameter override editor with deployed defaults and validation](docs/images/runtime-overrides.png)
 
 ### 4. Persisted disable
 
