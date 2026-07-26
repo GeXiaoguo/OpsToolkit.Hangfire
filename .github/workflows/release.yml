@@ -20,7 +20,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: opstoolkit_hangfire
+          POSTGRES_DB: opstoolkit_hangfire_integration
         ports:
           - 5434:5432
         options: >-
@@ -36,6 +36,14 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
+      - name: Create isolated unit-test database
+        env:
+          PGPASSWORD: postgres
+        run: >-
+          psql --host=localhost --port=5434 --username=postgres --dbname=postgres
+          --set=ON_ERROR_STOP=1
+          --command="CREATE DATABASE opstoolkit_hangfire_unit"
+
       - name: Derive package version from tag
         id: version
         shell: bash
@@ -48,6 +56,9 @@ jobs:
         run: dotnet build OpsToolkit.Hangfire.sln --configuration Release --no-restore
 
       - name: Test
+        env:
+          OPSTOOLKIT_HANGFIRE_TEST_PG_DATABASE: opstoolkit_hangfire_unit
+          ConnectionStrings__Hangfire: Host=localhost;Port=5434;Database=opstoolkit_hangfire_integration;Username=postgres;Password=postgres
         run: dotnet test OpsToolkit.Hangfire.sln --configuration Release --no-build
 
       - name: Pack
@@ -58,6 +69,8 @@ jobs:
           -p:Version=${{ steps.version.outputs.version }}
 
       - name: Test packed package
+        env:
+          ConnectionStrings__Hangfire: Host=localhost;Port=5434;Database=opstoolkit_hangfire_integration;Username=postgres;Password=postgres
         shell: bash
         run: |
           dotnet clean tests/OpsToolkit.Hangfire.Host.IntegrationTests/OpsToolkit.Hangfire.Host.IntegrationTests.csproj \
