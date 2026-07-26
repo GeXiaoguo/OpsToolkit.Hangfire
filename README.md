@@ -1,21 +1,38 @@
 # OpsToolkit.Hangfire
 
-Operational controls for Hangfire installations that need durable operator state, explicit authorization, and an audit trail.
+Operational controls for Hangfire installations that need durable operator state, explicit authorization, and a clear record of every intervention.
 
-The first module, `OpsToolkit.Hangfire.JobControl`, provides:
+The first module, `OpsToolkit.Hangfire.JobControl`, adds two embedded, zero-build operator UIs and groups its capabilities around four operational needs.
 
-- durable disable and enable for recurring jobs;
-- operator schedule and parameter-value overrides that survive deploys (`effective = override ?? code default`), with reset and on-demand reconcile;
-- schema-driven manual invoke with edited parameter values — the force-run that executes even while a job is disabled;
-- governed trigger and delete actions;
-- a Job Runs dashboard for queued, processing, scheduled, succeeded, failed, and deleted jobs;
-- reasoned, race-protected cancel, requeue, and delete actions;
-- cancellation acknowledgment for processing jobs;
-- an opt-in `[Heartbeat]` liveness contract for long-running jobs, with `context.Beat()` progress reporting surfaced on the Runs dashboard;
-- stall detection for contracted jobs — a scanning background process, a stalled view with detector health, operator acknowledgment, and a dashboard count tile (flag-only by default);
-- opt-in, governed retry-on-stall — the confirmed-hung body is cancelled through the shared, audited cancellation protocol and re-run only on its own acknowledgment, within a per-job budget; an unacknowledged cancel blocks requeue behind an audited break-glass;
-- a count-retained operator audit trail; and
-- two embedded, zero-build operator UIs.
+## What it provides
+
+### 1. Audit trail for operator intervention
+
+Every change made through OpsToolkit is attributed and reviewable. Audit entries capture the UTC timestamp, actor, action, job, reason, outcome, and action-specific details for recurring-job controls, run controls, cancellation acknowledgments, and liveness events.
+
+The audit trail is retained in Hangfire storage with a configurable entry limit, so no toolkit-specific database schema or cleanup job is required. Separate view and manage policies protect read and mutation endpoints, while expected-state checks and per-job locking prevent an operator action from silently applying to stale job state.
+
+### 2. Long-running job support
+
+Long-running jobs can opt in to a `[Heartbeat]` contract and call `context.Beat()` at real progress points. The Job Runs UI shows the latest heartbeat, percentage, and progress message, while the stall detector identifies executions that have stopped making progress and exposes detector health. Detection is flag-only by default; a job can explicitly opt in to governed retry-on-stall with a per-job retry budget.
+
+Operators can cancel queued, scheduled, or currently processing jobs. Mid-flight cancellation is cooperative: the job body must observe a `CancellationToken` or `IJobCancellationToken`. OpsToolkit records whether the running body actually stopped, faulted, or completed anyway, and will not perform a normal requeue while cancellation remains unacknowledged.
+
+### 3. Persisted runtime parameter and cron overrides
+
+Operators can change a recurring job's parameter values or cron schedule without changing application code. Overrides live in Hangfire storage and survive restarts, deployments, and recurring-job reconciliation:
+
+```text
+effective value = operator override ?? code default
+```
+
+Overrides are validated against the deployed job definition, can be reset independently to code defaults, and can be reconciled on demand. Operators can also invoke a one-off run with edited parameter values and optionally persist those values for future scheduled runs.
+
+### 4. Persisted disable
+
+Operators can disable a recurring job with a required reason. The disabled state is stored with the job in Hangfire storage, survives restarts and `RecurringJob.AddOrUpdate`, and prevents future occurrences from executing their job body.
+
+Disabling does not interrupt a run already in progress, and enabling does not backfill occurrences skipped while disabled. Use the Job Runs cancellation action to stop a processing job. Manual invoke remains an explicit force-run escape hatch and can run even while the recurring job is disabled.
 
 ## Install
 
