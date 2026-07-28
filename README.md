@@ -61,14 +61,21 @@ dotnet add package OpsToolkit.Hangfire.JobControl
 
 [View `OpsToolkit.Hangfire.JobControl` on NuGet.org](https://www.nuget.org/packages/OpsToolkit.Hangfire.JobControl/).
 
+The library is split along the ASP.NET Core dependency line, mirroring
+`Hangfire.Core` and `Hangfire.AspNetCore`:
+
+- `OpsToolkit.Hangfire.JobControl` provides the HTTP API and both embedded operator UIs. It depends
+  on the Core package and the ASP.NET Core shared framework. Install it in a colocated host or the
+  web host in a split deployment.
+- `OpsToolkit.Hangfire.JobControl.Core` provides the server plane: enforcement filters, stores,
+  recurring-job registration, and stall detection. It depends on `Hangfire.Core` and
+  `Microsoft.Extensions.DependencyInjection.Abstractions`, but not ASP.NET Core. Install it in a
+  worker-only host to remain deployable on a runtime-only machine.
+
 ## Quick start
 
 ```csharp
-var jobControl = new JobControlOptions
-{
-    ActorProvider = context =>
-        context.User.FindFirst("email")?.Value ?? "unknown",
-};
+var jobControl = new JobControlOptions();
 
 builder.Services.AddHangfire(configuration => configuration
     .UsePostgreSqlStorage(/* ... */)
@@ -80,7 +87,9 @@ app.MapJobControl(
     viewPolicy: "CanViewJobs",
     managePolicy: "CanManageJobs",
     apiBase: "/hangfire/api",
-    options: jobControl);
+    options: jobControl,
+    actorProvider: context =>
+        context.User.FindFirst("email")?.Value ?? "unknown");
 ```
 
 `UseJobControl()` installs the server-side filters that enforce recurring-job disable and record processing-job cancellation acknowledgments. `MapJobControl()` maps the recurring-job API, Job Runs API, and both UIs. `AddJobControlStallDetector()` starts the optional background process that finds `[Heartbeat]` jobs whose progress has stopped. Pass the same options to each registration so the worker and HTTP surfaces use the same settings.
@@ -120,12 +129,19 @@ Both authorization policies are required. The view policy protects reads and bot
 ```csharp
 var options = new JobControlOptions
 {
-    ActorProvider = context => context.User.Identity?.Name ?? "unknown",
     AuditMaxEntries = 10_000,
     AuditDefaultReadLimit = 200,
     RunsDefaultPageSize = 50,
 };
 ```
+
+`JobControlOptions` contains no HTTP types, so the same configuration can be used by worker-only
+hosts. Actor extraction is configured through the `actorProvider` parameter on `MapJobControl()`,
+`MapJobControlApi()`, or `MapJobRunsApi()`; it defaults to
+`HttpContext.User.Identity?.Name ?? "unknown"`.
+
+> **API change:** `JobControlOptions.ActorProvider` moved to the endpoint-mapper
+> `actorProvider` parameter. Hosts that used the default actor provider require no change.
 
 OpsToolkit keeps its state in Hangfire storage. This includes recurring-job control fields, the count-capped audit list, and per-job cancellation markers. The host application needs no toolkit-specific schema or migration.
 
@@ -160,11 +176,24 @@ code, another service, or a storage administrator can still call Hangfire's stat
 Every writer that shares the Hangfire storage must follow the same cancellation and requeue protocol
 when the governed guarantee is required.
 
-## Hosting limitation
+## Split deployments
 
-This release requires an ASP.NET Core web host that also runs the Hangfire server. It does not
-support a split deployment where the dashboard and APIs run in one process and Hangfire workers run
-in another.
+The dashboard/API host and the Hangfire workers can run in separate processes. Enforcement filters
+run in the worker process, while endpoint mapping belongs in the web host:
+
+| Process | Package | Registration |
+|---|---|---|
+| Worker running `AddHangfireServer` | `OpsToolkit.Hangfire.JobControl.Core` | `UseJobControl(options)`, `AddJobControlStallDetector(options)`, and recurring-job registration |
+| Web host serving the dashboard and APIs | `OpsToolkit.Hangfire.JobControl` | `AddHangfire(...)` against the shared storage and `MapJobControl(...)` with the same option values |
+
+Declare recurring jobs in an assembly referenced by both processes. Run `registrar.Apply(...)` in
+one process only—normally the worker, whose code defaults are authoritative.
+
+The Core package has no ASP.NET Core dependency. A framework-dependent worker therefore requires
+only `Microsoft.NETCore.App` and can use a runtime-only machine or the
+`mcr.microsoft.com/dotnet/runtime` container image. Referencing the full
+`OpsToolkit.Hangfire.JobControl` package from a worker remains supported, but also brings the
+`Microsoft.AspNetCore.App` shared-framework requirement needed by its endpoints.
 
 ## Feature documentation
 

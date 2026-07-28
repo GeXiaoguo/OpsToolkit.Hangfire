@@ -7,7 +7,8 @@ namespace OpsToolkit.Hangfire.JobControl;
 /// <summary>
 /// Server plane of job control, following the Hangfire extension convention (cf. Hangfire.Console's
 /// <c>UseConsole()</c>): chain onto the <c>IGlobalConfiguration</c> passed to <c>AddHangfire</c>. The
-/// HTTP plane (API + UI) is mapped separately via <see cref="JobControlEndpoints.MapJobControl"/>.
+/// HTTP plane (API + UI) is mapped separately via <c>MapJobControl</c> in the
+/// <c>OpsToolkit.Hangfire.JobControl</c> endpoints package; a worker-only host calls this one alone.
 /// </summary>
 public static class GlobalConfigurationExtensions
 {

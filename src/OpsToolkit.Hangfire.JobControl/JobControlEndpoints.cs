@@ -126,14 +126,12 @@ public static class JobControlEndpoints
     internal const int AuditReadLimitHardCap = 1000;
 
     /// <summary>
-    /// Job parameter stamped on every background job the invoke endpoint creates, carrying the
-    /// recurring job id it was invoked from. Deliberately <b>not</b> <c>RecurringJobId</c> (Hangfire's
-    /// own trigger stamp): <see cref="DisabledRecurringJobFilter"/> skips on that one, and a manual
-    /// invoke must run even when the job is disabled — the intended force-run. Value is JSON-encoded
-    /// in storage (Hangfire serializes <c>CreateContext.Parameters</c> values), like
-    /// <c>RecurringJobId</c> itself — see <see cref="AuditStore.TryGetRecurringJobId"/>'s remarks.
+    /// Pre-split alias of <see cref="JobControlJobParameters.ManualInvokeOf"/>, whose doc explains the
+    /// stamp. The canonical const moved to Core because the server plane reads it back
+    /// (<see cref="AuditStore.TryGetRecurringJobId"/>); this name stays so existing references keep
+    /// compiling.
     /// </summary>
-    public const string ManualInvokeOfParameterName = "JobControl.ManualInvokeOf";
+    public const string ManualInvokeOfParameterName = JobControlJobParameters.ManualInvokeOf;
 
     /// <summary>
     /// One-call integration: maps both dashboards — Recurring Jobs (this one) and Job Runs (<see
@@ -143,6 +141,10 @@ public static class JobControlEndpoints
     /// audited, see <see cref="AuditStore"/>).
     /// <paramref name="apiBase"/> is the shared API root; recurring-job routes are mapped beneath
     /// <c>/recurring</c> and run routes beneath <c>/runs</c>.
+    /// <paramref name="actorProvider"/> extracts the audit actor from the request; default
+    /// <c>HttpContext.User.Identity?.Name ?? "unknown"</c>. It lives here rather than on
+    /// <see cref="JobControlOptions"/> because it is the one HTTP-typed setting — the options record
+    /// travels to worker-only hosts that must stay free of ASP.NET Core types (OPS-008).
     /// </summary>
     /// <remarks>
     /// Behavior changes, both pre-1.0, so they are versioned as minor releases but worth flagging
@@ -162,14 +164,15 @@ public static class JobControlEndpoints
         string uiPath = DefaultUiPath,
         string apiBase = DefaultApiBase,
         string runsUiPath = RunEndpoints.DefaultUiPath,
-        JobControlOptions? options = null)
+        JobControlOptions? options = null,
+        Func<HttpContext, string>? actorProvider = null)
     {
         var jobControlOptions = options ?? new JobControlOptions();
         var recurringApiBase = childApiBase(apiBase, "recurring");
         var runsApiBase = childApiBase(apiBase, "runs");
-        endpoints.MapJobControlApi(viewPolicy, managePolicy, recurringApiBase, options);
+        endpoints.MapJobControlApi(viewPolicy, managePolicy, recurringApiBase, options, actorProvider);
         endpoints.MapJobControlUi(uiPath, recurringApiBase, runsUiPath, jobControlOptions.DashboardPath).RequireAuthorization(viewPolicy);
-        endpoints.MapJobRunsApi(viewPolicy, managePolicy, runsApiBase, options);
+        endpoints.MapJobRunsApi(viewPolicy, managePolicy, runsApiBase, options, actorProvider);
         endpoints.MapJobRunsUi(runsUiPath, runsApiBase, uiPath).RequireAuthorization(viewPolicy);
         endpoints.MapGet(LegacyUiPath, () => Results.Redirect(uiPath)).RequireAuthorization(viewPolicy);
     }
@@ -180,7 +183,8 @@ public static class JobControlEndpoints
         string viewPolicy,
         string managePolicy,
         string apiBase,
-        JobControlOptions? options = null)
+        JobControlOptions? options = null,
+        Func<HttpContext, string>? actorProvider = null)
     {
         var jobControlOptions = options ?? new JobControlOptions();
         var view = endpoints.MapGroup(apiBase).RequireAuthorization(viewPolicy);
@@ -221,7 +225,7 @@ public static class JobControlEndpoints
             if (string.IsNullOrWhiteSpace(request.Reason))
                 return Results.BadRequest("A reason is required to disable a job.");
 
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var auditEntry = new AuditEntry(
                 AuditEntry.CurrentVersion, DateTime.UtcNow, who, "disable", jobId, request.Reason, "ok", Detail: null);
 
@@ -239,7 +243,7 @@ public static class JobControlEndpoints
 
         manage.MapPost("/{jobId}/enable", (string jobId, DisableRecurringJobRequest? request, HttpContext http) =>
         {
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var auditEntry = new AuditEntry(
                 AuditEntry.CurrentVersion, DateTime.UtcNow, who, "enable", jobId, request?.Reason, "ok", Detail: null);
 
@@ -261,7 +265,7 @@ public static class JobControlEndpoints
         // MapHangfireDashboard.
         manage.MapPost("/{jobId}/trigger", (string jobId, HttpContext http) =>
         {
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var triggeredJobId = new RecurringJobManager(JobStorage.Current).TriggerJob(jobId);
 
             // The correlation seed that later lets a background-job audit trail tie this human action
@@ -283,7 +287,7 @@ public static class JobControlEndpoints
         // decorative.
         manage.MapPost("/{jobId}/delete", (string jobId, HttpContext http) =>
         {
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             using var connection = JobStorage.Current.GetConnection();
             var hash = connection.GetAllEntriesFromHash($"recurring-job:{jobId}");
             if (hash == null || !hash.ContainsKey("Job"))
@@ -321,7 +325,7 @@ public static class JobControlEndpoints
             if (string.IsNullOrWhiteSpace(request.Reason))
                 return Results.BadRequest("A reason is required to override a schedule.");
 
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var definition = registrar.Find(jobId);
             if (definition is null)
             {
@@ -369,7 +373,7 @@ public static class JobControlEndpoints
             var registrar = jobControlOptions.Registrar;
             if (registrar is null) return overridesNotConfigured();
 
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var definition = registrar.Find(jobId);
             var auditEntry = new AuditEntry(
                 AuditEntry.CurrentVersion, DateTime.UtcNow, who, "cron-reset", jobId, request?.Reason, "ok",
@@ -438,7 +442,7 @@ public static class JobControlEndpoints
             if (string.IsNullOrWhiteSpace(request.Reason))
                 return Results.BadRequest("A reason is required to override parameter values.");
 
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var definition = registrar.Find(jobId);
             if (definition is null)
             {
@@ -472,7 +476,7 @@ public static class JobControlEndpoints
             var registrar = jobControlOptions.Registrar;
             if (registrar is null) return overridesNotConfigured();
 
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var definition = registrar.Find(jobId);
             var auditEntry = new AuditEntry(
                 AuditEntry.CurrentVersion, DateTime.UtcNow, who, "args-reset", jobId, request?.Reason, "ok",
@@ -505,7 +509,7 @@ public static class JobControlEndpoints
             if (persist && string.IsNullOrWhiteSpace(request!.Reason))
                 return Results.BadRequest("A reason is required to persist parameter values.");
 
-            var who = actor(http, jobControlOptions);
+            var who = actor(http, actorProvider);
             var definition = registrar.Find(jobId);
             if (definition is null)
             {
@@ -573,7 +577,7 @@ public static class JobControlEndpoints
             if (registrar is null) return overridesNotConfigured();
 
             var summary = registrar.Apply(
-                JobStorage.Current, jobControlOptions, actor(http, jobControlOptions),
+                JobStorage.Current, jobControlOptions, actor(http, actorProvider),
                 removeUndeclared: false, auditEvenIfUnchanged: true);
             return Results.Ok(summary);
         });
@@ -684,11 +688,11 @@ public static class JobControlEndpoints
 
     // Generic claims-identity extraction by default — works for any ASP.NET Core auth scheme the host
     // configures, not tied to any particular identity provider. Hosts whose principal carries identity
-    // elsewhere (e.g. an email claim) override via JobControlOptions.ActorProvider. Internal (not
+    // elsewhere (e.g. an email claim) pass the mappers' actorProvider argument. Internal (not
     // private): RunEndpoints' mutations share this exact extraction, since audit actor identity must be
     // computed identically everywhere it's recorded.
-    internal static string actor(HttpContext http, JobControlOptions options) =>
-        options.ActorProvider?.Invoke(http) ?? http.User.Identity?.Name ?? "unknown";
+    internal static string actor(HttpContext http, Func<HttpContext, string>? actorProvider) =>
+        actorProvider?.Invoke(http) ?? http.User.Identity?.Name ?? "unknown";
 
     // Mirrors Job.ToString(includeQueue: false) — the fallback the built-in dashboard's Html.JobName
     // helper itself resolves to when a host hasn't configured a [JobDisplayName]/DisplayNameFunc.
