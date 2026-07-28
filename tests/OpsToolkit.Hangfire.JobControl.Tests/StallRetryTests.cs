@@ -17,6 +17,7 @@ namespace OpsToolkit.Hangfire.JobControl.Tests;
 // "server" is announced through the core connection API so the Rule-1 owner-freshness gate has a real
 // monitoring-API heartbeat to read. Storage is built with UseSlidingInvisibilityTimeout = true — the §1
 // host prerequisite — except where a test exercises the non-sliding downgrade itself.
+[Collection(StallDetectorStorageCollection.Name)]
 public class StallRetryTests
 {
     private const int TimeoutSeconds = 2;

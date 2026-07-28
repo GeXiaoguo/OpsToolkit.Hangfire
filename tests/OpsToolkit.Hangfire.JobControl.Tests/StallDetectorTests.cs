@@ -16,6 +16,7 @@ namespace OpsToolkit.Hangfire.JobControl.Tests;
 // 60s floor is a LivenessFilter concern covered by LivenessFilterTests. Jobs are placed in Processing
 // via a Processing-named IState through the public transaction API (ProcessingState's own constructor
 // is internal), with no queue row — nothing here can be picked up by a real worker.
+[Collection(StallDetectorStorageCollection.Name)]
 public class StallDetectorTests
 {
     private const int TimeoutSeconds = 2;
