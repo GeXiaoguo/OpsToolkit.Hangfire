@@ -28,6 +28,6 @@ Disable and enable update their control flag and audit entry in one Hangfire sto
 - `GET /hangfire/api/runs/{id}/audit?limit=` returns history for one background job.
 - Both embedded UIs present the relevant activity and per-job history.
 
-The default read limit is controlled by `AuditDefaultReadLimit`. Actor extraction defaults to `HttpContext.User.Identity?.Name ?? "unknown"`; configure `ActorProvider` when the host uses another claim such as email.
+The default read limit is controlled by `AuditDefaultReadLimit`. Actor extraction defaults to `HttpContext.User.Identity?.Name ?? "unknown"`; pass the endpoint mappers' `actorProvider` argument when the host uses another claim such as email (moved in 0.5.0 from `JobControlOptions.ActorProvider`, so the options record stays free of HTTP types for worker-only hosts).
 
 The toolkit does not intercept operations performed through Hangfire's built-in dashboard or direct calls to Hangfire APIs. Use the toolkit surfaces when an audited operator path is required.

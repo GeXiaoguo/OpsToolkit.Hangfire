@@ -1,67 +1,24 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
-    <LangVersion>12.0</LangVersion>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
-
-  <!--
-    Publishing model (two repos): THIS repo is for development, including internal preview releases —
-    a vX.Y.Z tag here publishes to this repo's own GitHub Packages feed. The PUBLIC repo at
-    PublicRepositoryUrl is where canonical release builds are produced and pushed to nuget.org, and it
-    is the only thing the package metadata may link back to — a consumer following ProjectUrl or
-    RepositoryUrl must land somewhere public. If the public repo's address ever changes, change
-    PublicRepositoryUrl and nothing else.
-  -->
-  <PropertyGroup>
-    <PublicRepositoryUrl>https://github.com/GeXiaoguo/OpsToolkit.Hangfire</PublicRepositoryUrl>
-  </PropertyGroup>
+  <!-- Shared metadata (version, repo URLs, Source Link, README packing) lives in src/Directory.Build.props. -->
 
   <PropertyGroup>
     <PackageId>OpsToolkit.Hangfire.JobControl</PackageId>
-    <!-- Fallback for local `dotnet pack` only — release builds derive the version from the git tag. -->
-    <Version>0.5.0</Version>
-    <Authors>Xiaoguo Ge</Authors>
-    <Description>Durable disable/enable/trigger/delete and operator schedule overrides for Hangfire recurring jobs, with a bundled zero-build operator UI. No schema, no migration — state lives in Hangfire's own storage.</Description>
+    <Description>Durable disable/enable/trigger/delete and operator schedule overrides for Hangfire recurring jobs, with a bundled zero-build operator UI. No schema, no migration — state lives in Hangfire's own storage. Worker-only hosts in split deployments reference OpsToolkit.Hangfire.JobControl.Core instead.</Description>
     <PackageTags>hangfire;background-jobs;recurring-jobs;operations</PackageTags>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>$(PublicRepositoryUrl)</PackageProjectUrl>
-    <RepositoryUrl>$(PublicRepositoryUrl)</RepositoryUrl>
-    <RepositoryType>git</RepositoryType>
-    <PackageReadmeFile>README.md</PackageReadmeFile>
-    <IncludeSymbols>true</IncludeSymbols>
-    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <!-- Source Link ships in the .NET 8 SDK. The PDB's source links point at the repo that produced
-         the build (dev repo for previews, public repo for releases); the explicit RepositoryUrl above
-         is not overridden — package metadata always points at the public home. -->
-    <PublishRepositoryUrl>true</PublishRepositoryUrl>
-    <EmbedUntrackedSources>true</EmbedUntrackedSources>
-    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
-    <!-- Ship the XML docs with the package; CS1591 (undocumented public member) stays a non-error
-         under TreatWarningsAsErrors — comments are written where they say something, not everywhere. -->
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 
-  <ItemGroup>
-    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
-  </ItemGroup>
-
   <!--
-    JobControl module of OpsToolkit.Hangfire: durable operator control of recurring jobs. Zero schema —
-    no table, no migration; state lives in Hangfire's own storage. Dependencies are limited to
-    Hangfire.Core, the ASP.NET Core shared framework (for the endpoints — not a NuGet package, just the
-    framework any ASP.NET Core host already has), and BCL. No host-specific project reference, no
-    host-specific domain types — this is what lets it ship as a standalone package that any Hangfire
-    host can add with no rework on its side. Audit (state-transition capture) and other OpsToolkit
-    modules are deliberately separate packages.
+    HTTP plane of JobControl: the recurring/runs APIs and the two embedded operator UIs, on top of the
+    Core package (filters, stores, registrar, stall detector — everything server-plane). The ASP.NET
+    Core shared framework is referenced here and ONLY here (OPS-008): a web host has it anyway, while
+    a split deployment's worker host references the Core package alone and stays deployable on a
+    runtime-only machine. No host-specific project reference, no host-specific domain types — this is
+    what lets it ship as a standalone package that any Hangfire host can add with no rework on its side.
   -->
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Hangfire.Core" Version="1.8.14" />
+    <ProjectReference Include="..\OpsToolkit.Hangfire.JobControl.Core\OpsToolkit.Hangfire.JobControl.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>

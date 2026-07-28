@@ -64,11 +64,7 @@ dotnet add package OpsToolkit.Hangfire.JobControl
 ## Quick start
 
 ```csharp
-var jobControl = new JobControlOptions
-{
-    ActorProvider = context =>
-        context.User.FindFirst("email")?.Value ?? "unknown",
-};
+var jobControl = new JobControlOptions();
 
 builder.Services.AddHangfire(configuration => configuration
     .UsePostgreSqlStorage(/* ... */)
@@ -80,7 +76,9 @@ app.MapJobControl(
     viewPolicy: "CanViewJobs",
     managePolicy: "CanManageJobs",
     apiBase: "/hangfire/api",
-    options: jobControl);
+    options: jobControl,
+    actorProvider: context =>
+        context.User.FindFirst("email")?.Value ?? "unknown");
 ```
 
 `UseJobControl()` installs the server-side filters that enforce recurring-job disable and record processing-job cancellation acknowledgments. `MapJobControl()` maps the recurring-job API, Job Runs API, and both UIs. `AddJobControlStallDetector()` starts the optional background process that finds `[Heartbeat]` jobs whose progress has stopped. Pass the same options to each registration so the worker and HTTP surfaces use the same settings.
@@ -120,12 +118,19 @@ Both authorization policies are required. The view policy protects reads and bot
 ```csharp
 var options = new JobControlOptions
 {
-    ActorProvider = context => context.User.Identity?.Name ?? "unknown",
     AuditMaxEntries = 10_000,
     AuditDefaultReadLimit = 200,
     RunsDefaultPageSize = 50,
 };
 ```
+
+`JobControlOptions` contains no HTTP types, so the same configuration can be used by worker-only
+hosts. Actor extraction is configured through the `actorProvider` parameter on `MapJobControl()`,
+`MapJobControlApi()`, or `MapJobRunsApi()`; it defaults to
+`HttpContext.User.Identity?.Name ?? "unknown"`.
+
+> **API change:** `JobControlOptions.ActorProvider` moved to the endpoint-mapper
+> `actorProvider` parameter. Hosts that used the default actor provider require no change.
 
 OpsToolkit keeps its state in Hangfire storage. This includes recurring-job control fields, the count-capped audit list, and per-job cancellation markers. The host application needs no toolkit-specific schema or migration.
 
@@ -160,11 +165,28 @@ code, another service, or a storage administrator can still call Hangfire's stat
 Every writer that shares the Hangfire storage must follow the same cancellation and requeue protocol
 when the governed guarantee is required.
 
-## Hosting limitation
+## Split deployments
 
-This release requires an ASP.NET Core web host that also runs the Hangfire server. It does not
-support a split deployment where the dashboard and APIs run in one process and Hangfire workers run
-in another.
+When the dashboard/API web host and Hangfire workers run in separate processes, integrate
+OpsToolkit in both:
+
+- In the web host, reference `OpsToolkit.Hangfire.JobControl`, configure `AddHangfire(...)` against
+  the shared Hangfire storage, and call `MapJobControl(...)`.
+- In every worker host, reference `OpsToolkit.Hangfire.JobControl.Core`, call
+  `UseJobControl(options)`, and register `AddJobControlStallDetector(options)` when stall detection is
+  enabled.
+
+Use the same `JobControlOptions` values in both processes. Declare recurring jobs in an assembly
+referenced by both the web host and workers, then run `registrar.Apply(...)` in one process only,
+normally the worker whose code defaults are authoritative.
+
+```bash
+# Web host
+dotnet add package OpsToolkit.Hangfire.JobControl
+
+# Worker host
+dotnet add package OpsToolkit.Hangfire.JobControl.Core
+```
 
 ## Feature documentation
 

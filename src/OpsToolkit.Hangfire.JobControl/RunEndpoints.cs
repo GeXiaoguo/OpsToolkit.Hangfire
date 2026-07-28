@@ -150,7 +150,8 @@ public static class RunEndpoints
         string viewPolicy,
         string managePolicy,
         string apiBase,
-        JobControlOptions? options = null)
+        JobControlOptions? options = null,
+        Func<HttpContext, string>? actorProvider = null)
     {
         var jobControlOptions = options ?? new JobControlOptions();
         var view = endpoints.MapGroup(apiBase).RequireAuthorization(viewPolicy);
@@ -406,7 +407,7 @@ public static class RunEndpoints
             if (string.IsNullOrWhiteSpace(request.ExpectedState))
                 return Results.BadRequest("expectedState is required.");
 
-            var who = JobControlEndpoints.actor(http, jobControlOptions);
+            var who = JobControlEndpoints.actor(http, actorProvider);
 
             JobData? jobData;
             using (var connection = JobStorage.Current.GetConnection())
@@ -509,7 +510,7 @@ public static class RunEndpoints
             if (string.IsNullOrWhiteSpace(request.Reason))
                 return Results.BadRequest("A reason is required to acknowledge a stall.");
 
-            var who = JobControlEndpoints.actor(http, jobControlOptions);
+            var who = JobControlEndpoints.actor(http, actorProvider);
             using var connection = JobStorage.Current.GetConnection();
 
             if (tryGetJobData(connection, id) is null)
@@ -576,7 +577,7 @@ public static class RunEndpoints
             if (string.IsNullOrWhiteSpace(request.ExpectedState))
                 return Results.BadRequest("expectedState is required.");
 
-            var who = JobControlEndpoints.actor(http, jobControlOptions);
+            var who = JobControlEndpoints.actor(http, actorProvider);
 
             // §3.3: requeue of a job the caller claims is Processing is refused outright — unlike the
             // expectedState mismatch below (a race the caller couldn't have known about), this rejects
@@ -719,7 +720,7 @@ public static class RunEndpoints
             if (!string.Equals(request.ExpectedState, DeletedState.StateName, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest("expectedState must be Deleted — only an unacknowledged stall-cancel can be force-requeued.");
 
-            var who = JobControlEndpoints.actor(http, jobControlOptions);
+            var who = JobControlEndpoints.actor(http, actorProvider);
 
             using var connection = JobStorage.Current.GetConnection();
             var jobData = tryGetJobData(connection, id);
@@ -846,7 +847,7 @@ public static class RunEndpoints
                 !string.Equals(request.ExpectedState, FailedState.StateName, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest("expectedState must be Succeeded or Failed — a queued or running job is stopped via cancel, not delete.");
 
-            var who = JobControlEndpoints.actor(http, jobControlOptions);
+            var who = JobControlEndpoints.actor(http, actorProvider);
 
             JobData? jobData;
             IDictionary<string, string>? stateData;

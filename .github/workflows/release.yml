@@ -61,7 +61,16 @@ jobs:
           ConnectionStrings__Hangfire: Host=localhost;Port=5434;Database=opstoolkit_hangfire_integration;Username=postgres;Password=postgres
         run: dotnet test OpsToolkit.Hangfire.sln --configuration Release --no-build
 
-      - name: Pack
+      # Both packages use the same version. The endpoints package's project reference becomes a
+      # NuGet dependency on the Core package, so the pair must always be released together.
+      - name: Pack Core
+        run: >-
+          dotnet pack src/OpsToolkit.Hangfire.JobControl.Core/OpsToolkit.Hangfire.JobControl.Core.csproj
+          --configuration Release
+          --output nupkg
+          -p:Version=${{ steps.version.outputs.version }}
+
+      - name: Pack endpoints
         run: >-
           dotnet pack src/OpsToolkit.Hangfire.JobControl/OpsToolkit.Hangfire.JobControl.csproj
           --configuration Release

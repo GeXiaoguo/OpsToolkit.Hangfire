@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Shared metadata (version, repo URLs, Source Link, README packing) lives in src/Directory.Build.props. -->
+
+  <PropertyGroup>
+    <PackageId>OpsToolkit.Hangfire.JobControl.Core</PackageId>
+    <Description>Server plane of OpsToolkit.Hangfire.JobControl: recurring-job disable enforcement, runtime schedule/parameter override projection, long-running-job liveness (heartbeat, stall detection, governed retry-on-stall), cancellation acknowledgment, and the operator audit store. No ASP.NET Core dependency — reference this from worker-only hosts in split deployments; the OpsToolkit.Hangfire.JobControl package adds the HTTP API and embedded operator UIs on top.</Description>
+    <PackageTags>hangfire;background-jobs;recurring-jobs;operations;worker</PackageTags>
+  </PropertyGroup>
+
+  <!--
+    This project exists so a split deployment's worker host does not inherit an ASP.NET Core runtime
+    requirement (OPS-008). Everything server-plane lives here; dependencies are limited to
+    Hangfire.Core, Microsoft.Extensions.DependencyInjection.Abstractions (for
+    AddJobControlStallDetector — the same line Hangfire.NetCore draws), and the BCL. Never add a
+    FrameworkReference to Microsoft.AspNetCore.App here: framework references flow transitively to
+    every consumer, and a framework-dependent worker on a runtime-only machine (e.g. the
+    dotnet/runtime container image) then fails at startup before executing any code. Anything touching
+    HttpContext belongs in the sibling endpoints project.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Hangfire.Core" Version="1.8.14" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The endpoints assembly shares this assembly's internals (e.g. JobRequeue): one product split
+         only along the ASP.NET Core dependency line, not a public extension seam. -->
+    <InternalsVisibleTo Include="OpsToolkit.Hangfire.JobControl" />
+    <InternalsVisibleTo Include="OpsToolkit.Hangfire.JobControl.Tests" />
+  </ItemGroup>
+
+</Project>

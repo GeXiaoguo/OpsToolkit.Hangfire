@@ -1,0 +1,57 @@
+<Project>
+
+  <!-- Shared by both src/ package projects. Package identity — PackageId, Description, PackageTags,
+       dependencies — stays in each csproj; everything two sibling packages of one product must agree
+       on lives here. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- One namespace across both assemblies: the Core/endpoints split is a packaging boundary
+         (ASP.NET Core dependency vs none — OPS-008), not an API rename. -->
+    <RootNamespace>OpsToolkit.Hangfire.JobControl</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    Publishing model (two repos): THIS repo is for development, including internal preview releases —
+    a vX.Y.Z tag here publishes to this repo's own GitHub Packages feed. The PUBLIC repo at
+    PublicRepositoryUrl is where canonical release builds are produced and pushed to nuget.org, and it
+    is the only thing the package metadata may link back to — a consumer following ProjectUrl or
+    RepositoryUrl must land somewhere public. If the public repo's address ever changes, change
+    PublicRepositoryUrl and nothing else.
+  -->
+  <PropertyGroup>
+    <PublicRepositoryUrl>https://github.com/GeXiaoguo/OpsToolkit.Hangfire</PublicRepositoryUrl>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- Fallback for local `dotnet pack` only — release builds derive the version from the git tag.
+         Both packages version together; the release workflow packs them with the same -p:Version. -->
+    <Version>0.5.0</Version>
+    <Authors>Xiaoguo Ge</Authors>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>$(PublicRepositoryUrl)</PackageProjectUrl>
+    <RepositoryUrl>$(PublicRepositoryUrl)</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <!-- Source Link ships in the .NET 8 SDK. The PDB's source links point at the repo that produced
+         the build (dev repo for previews, public repo for releases); the explicit RepositoryUrl above
+         is not overridden — package metadata always points at the public home. -->
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- Ship the XML docs with the package; CS1591 (undocumented public member) stays a non-error
+         under TreatWarningsAsErrors — comments are written where they say something, not everywhere. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>
